@@ -1,0 +1,20 @@
+{
+  "name": "오늘근무 — 출퇴근 관리",
+  "short_name": "오늘근무",
+  "description": "압출실과 가공실 직원의 출퇴근을 기록하는 스마트폰 근태 관리 앱",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f5f6f8",
+  "theme_color": "#4779ee",
+  "lang": "ko",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

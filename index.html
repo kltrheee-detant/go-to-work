@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#4779ee">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="오늘근무">
+    <meta name="description" content="총무부, 압출실, 가공실 직원의 출퇴근을 기록하는 근태 관리 앱">
+    <title>오늘근무 — 출퇴근 관리</title>
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="icon" href="icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="icon.svg">
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="오늘근무 홈">
+          <span class="brand-mark" aria-hidden="true">O</span>
+          <span>오늘근무<span class="brand-period">.</span></span>
+        </a>
+        <div class="topbar-right">
+          <button id="install-button" class="install-chip" type="button" title="스마트폰 홈 화면에 앱 설치">
+            <span aria-hidden="true">📲</span> <span>앱 설치</span>
+          </button>
+          <span id="sync-badge" class="sync-badge" title="데이터 저장 상태">
+            <span id="sync-dot" class="live-dot" aria-hidden="true"></span>
+            <span id="sync-label">로컬 저장</span>
+          </span>
+          <span class="topbar-divider"></span>
+          <span id="current-date" class="current-date"></span>
+          <span class="topbar-divider hide-mobile"></span>
+          <span class="site-label hide-mobile" title="경기도 양주시 광적면 연곡로 124번길 144">양주시 사업장</span>
+        </div>
+      </header>
+
+      <main>
+        <section class="welcome-row">
+          <div>
+            <p class="eyebrow">ATTENDANCE MANAGEMENT</p>
+            <h1>오늘도 안전하게, <span>잘 오셨어요.</span></h1>
+            <p class="welcome-copy">스마트폰에서 본인 PIN으로 출퇴근을 기록하고 실시간 근무 현황을 확인하세요.</p>
+          </div>
+          <div class="today-chip">
+            <span class="today-chip-icon" aria-hidden="true">◷</span>
+            <span>현재 시각</span>
+            <strong id="current-time">--:--:--</strong>
+          </div>
+        </section>
+
+        <nav class="tabs" aria-label="화면 선택">
+          <button class="tab active" type="button" data-view="employee">
+            <span aria-hidden="true">◉</span> 출퇴근 기록
+          </button>
+          <button class="tab" type="button" data-view="admin">
+            <span aria-hidden="true">▤</span> 근태 관리 <span id="admin-lock-icon" class="lock-tag">🔒</span>
+          </button>
+        </nav>
+
+        <section id="employee-view" class="view">
+          <div class="summary-grid" aria-live="polite">
+            <article class="summary-card">
+              <span class="summary-icon icon-blue" aria-hidden="true">♙</span>
+              <div><p>전체 직원</p><strong id="total-count">11<span>명</span></strong></div>
+              <span class="card-corner" aria-hidden="true">↗</span>
+            </article>
+            <article class="summary-card">
+              <span class="summary-icon icon-green" aria-hidden="true">✓</span>
+              <div><p>오늘 출근</p><strong id="present-count">0<span>명</span></strong></div>
+              <span class="card-corner" aria-hidden="true">↗</span>
+            </article>
+            <article class="summary-card">
+              <span class="summary-icon icon-orange" aria-hidden="true">◷</span>
+              <div><p>퇴근 완료</p><strong id="left-count">0<span>명</span></strong></div>
+              <span class="card-corner" aria-hidden="true">↗</span>
+            </article>
+            <article class="summary-card">
+              <span class="summary-icon icon-purple" aria-hidden="true">⌁</span>
+              <div><p>미출근</p><strong id="absent-count">11<span>명</span></strong></div>
+              <span class="card-corner" aria-hidden="true">↗</span>
+            </article>
+          </div>
+
+          <div class="main-grid">
+            <section class="panel clock-panel">
+              <div class="panel-heading">
+                <div>
+                  <p class="eyebrow">MY ATTENDANCE</p>
+                  <h2>출퇴근 기록</h2>
+                </div>
+                <span class="secure-badge"><span aria-hidden="true">✓</span> 본인 PIN 인증</span>
+              </div>
+
+              <form id="attendance-form" class="attendance-form">
+                <div class="field-header">
+                  <label for="employee-select">직원 선택</label>
+                  <label class="remember-toggle">
+                    <input id="remember-employee" type="checkbox">
+                    <span>내 스마트폰에 이름 고정</span>
+                  </label>
+                </div>
+                <select id="employee-select" required></select>
+                <div class="employee-meta">
+                  <span id="employee-department">부서를 선택해 주세요</span>
+                  <span id="employee-shift">근무조를 선택해 주세요</span>
+                </div>
+
+                <label for="shift-select" class="shift-label">이번 주 근무조 (압출실)</label>
+                <select id="shift-select">
+                  <option value="day">주간 · 06:00–18:00</option>
+                  <option value="night">야간 · 18:00–익일 06:00</option>
+                  <option value="fridayNight">금요일 야간 · 18:00–24:00</option>
+                </select>
+
+                <div class="pin-row">
+                  <div class="field-header">
+                    <label for="employee-pin">본인 확인 PIN (4자리)</label>
+                    <button id="change-pin-button" class="text-link-button" type="button">내 PIN 변경</button>
+                  </div>
+                  <input
+                    id="employee-pin"
+                    type="password"
+                    inputmode="numeric"
+                    pattern="[0-9]{4}"
+                    maxlength="4"
+                    autocomplete="off"
+                    placeholder="숫자 4자리 입력 (초기값: 사번 뒷자리 예 0001)"
+                    required
+                  >
+                </div>
+
+                <div id="overnight-banner" class="overnight-banner hidden" role="status">
+                  <span aria-hidden="true">🌙</span>
+                  <span id="overnight-banner-text">전일 출근 기록이 확인되어 퇴근 처리로 연결됩니다.</span>
+                </div>
+
+                <div id="gps-status-box" class="gps-status-box hidden">
+                  <span id="gps-status-icon" aria-hidden="true">📍</span>
+                  <span id="gps-status-text">사업장 위치 확인 대기 중</span>
+                </div>
+
+                <div class="clock-status">
+                  <div class="clock-status-row">
+                    <span class="status-label"><span class="status-dot"></span> 출근</span>
+                    <strong id="check-in-value">기록 전</strong>
+                  </div>
+                  <div class="clock-status-row">
+                    <span class="status-label"><span class="status-dot status-dot-muted"></span> 퇴근</span>
+                    <strong id="check-out-value">기록 전</strong>
+                  </div>
+                </div>
+
+                <button id="clock-button" class="clock-button" type="submit">
+                  <span id="clock-button-icon" aria-hidden="true">↗</span>
+                  <span id="clock-button-label">출근하기</span>
+                </button>
+                <p id="clock-hint" class="button-hint">본인 PIN 4자리를 입력하고 버튼을 눌러 출퇴근을 기록하세요.</p>
+              </form>
+
+              <div id="toast" class="toast" role="status" aria-live="polite"></div>
+            </section>
+
+            <section class="panel status-panel">
+              <div class="panel-heading">
+                <div>
+                  <p class="eyebrow">TODAY AT A GLANCE</p>
+                  <h2>오늘의 현황</h2>
+                </div>
+                <div class="status-heading-actions">
+                  <button id="refresh-sync-button" class="icon-pill-button" type="button" title="최신 현황 새로고침">↻ 동기화</button>
+                  <span id="today-label" class="date-label"></span>
+                </div>
+              </div>
+              <div class="progress-label">
+                <span>출근 현황</span><strong id="attendance-progress">0 / 13명</strong>
+              </div>
+              <div class="progress-track"><div id="progress-bar" class="progress-bar"></div></div>
+              <div class="department-heading">
+                <span>부서별 출근</span><span class="legend"><i></i> 출근</span>
+              </div>
+              <div id="department-list" class="department-list"></div>
+              <div class="status-note">
+                <span aria-hidden="true">ⓘ</span>
+                <span id="storage-mode-note">현재 이 기기의 브라우저에 저장 중입니다. 전 직원 스마트폰 실시간 연동을 위해 [근태 관리 → 앱·클라우드 설정]에서 클라우드 DB를 연결할 수 있습니다.</span>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section id="admin-view" class="view hidden">
+          <div class="admin-heading">
+            <div>
+              <p class="eyebrow">TEAM ATTENDANCE</p>
+              <h2>근태 관리</h2>
+              <p>직원별 출퇴근 기록 조회·정정, 직원 명단 관리 및 클라우드 DB/GPS 설정을 관리합니다.</p>
+            </div>
+            <div class="admin-actions">
+              <button id="manage-employees-button" class="secondary-button" type="button">
+                <span aria-hidden="true">👥</span> <span>직원 관리</span>
+              </button>
+              <button id="settings-button" class="secondary-button" type="button">
+                <span aria-hidden="true">⚙</span> <span>앱·클라우드 설정</span>
+              </button>
+              <button id="export-button" class="export-button" type="button">
+                <span aria-hidden="true">↓</span> <span>CSV 내보내기</span>
+              </button>
+              <button id="lock-admin-button" class="secondary-button" type="button" title="관리자 화면 잠금">
+                <span aria-hidden="true">🔒</span> <span>잠금</span>
+              </button>
+            </div>
+          </div>
+
+          <section class="panel table-panel">
+            <div class="filter-row">
+              <label class="filter-date">기준 날짜 <input id="filter-date" type="date"></label>
+              <label class="filter-department">부서
+                <select id="filter-department">
+                  <option value="all">전체 부서</option>
+                  <option value="총무부">총무부</option>
+                  <option value="압출실">압출실</option>
+                  <option value="가공실">가공실</option>
+                  <option value="부서 미정">부서 미정</option>
+                </select>
+              </label>
+              <span id="filter-result" class="filter-result"></span>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>직원</th><th>부서</th><th>근무조</th><th>출근</th><th>퇴근</th><th>상태</th><th>관리</th></tr>
+                </thead>
+                <tbody id="attendance-rows"></tbody>
+              </table>
+              <div id="empty-table" class="empty-state hidden">
+                <span aria-hidden="true">⌕</span>
+                <strong>기록이 없어요</strong>
+                <p>선택한 날짜에 해당하는 근태 기록이 없습니다.</p>
+              </div>
+            </div>
+            <div class="table-footnote"><span aria-hidden="true">ⓘ</span> 정정 내역은 변경 사유와 함께 이력에 남으며, 클라우드 연결 시 즉시 동기화됩니다.</div>
+          </section>
+        </section>
+      </main>
+
+      <footer class="footer"><span>오늘근무</span> · 우리 사업장 근태 관리 <span class="footer-right">안전한 하루 보내세요.</span></footer>
+    </div>
+
+    <!-- 1. 근태 기록 정정 다이얼로그 -->
+    <dialog id="edit-dialog" class="edit-dialog">
+      <form id="edit-form" method="dialog">
+        <div class="dialog-heading">
+          <div><p class="eyebrow">EDIT ATTENDANCE</p><h2>근태 기록 정정</h2></div>
+          <button class="dialog-close" type="button" data-close-dialog="edit-dialog" aria-label="닫기">×</button>
+        </div>
+        <p id="edit-employee" class="edit-employee"></p>
+        <label for="edit-check-in">출근 시각</label>
+        <input id="edit-check-in" type="datetime-local">
+        <label for="edit-check-out">퇴근 시각</label>
+        <input id="edit-check-out" type="datetime-local">
+        <label for="edit-reason">정정 사유 <span class="required-mark">*</span></label>
+        <textarea id="edit-reason" rows="3" maxlength="200" placeholder="예: 출근 버튼 입력 누락" required></textarea>
+        <div id="edit-history-box" class="history-box hidden">
+          <strong>최근 정정 이력</strong>
+          <ul id="edit-history-list"></ul>
+        </div>
+        <p class="dialog-note">저장하면 정정 전후 시각과 사유가 변경 이력에 남습니다.</p>
+        <div class="dialog-actions">
+          <button class="cancel-button" type="button" data-close-dialog="edit-dialog">취소</button>
+          <button class="save-button" type="submit">변경 저장</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 2. 관리자 PIN 인증 다이얼로그 -->
+    <dialog id="admin-pin-dialog" class="edit-dialog small-dialog">
+      <form id="admin-pin-form" method="dialog">
+        <div class="dialog-heading">
+          <div><p class="eyebrow">ADMIN ACCESS</p><h2>관리자 인증</h2></div>
+          <button class="dialog-close" type="button" data-close-dialog="admin-pin-dialog" aria-label="닫기">×</button>
+        </div>
+        <p class="edit-employee">근태 관리 화면에 접근하려면 관리자 비밀번호(PIN)를 입력해 주세요. (초기값: <strong>1234</strong>)</p>
+        <label for="admin-pin-input">관리자 PIN</label>
+        <input id="admin-pin-input" type="password" inputmode="numeric" maxlength="8" placeholder="관리자 PIN 입력" required>
+        <p id="admin-pin-error" class="error-note hidden">비밀번호가 일치하지 않습니다.</p>
+        <div class="dialog-actions">
+          <button class="cancel-button" type="button" data-close-dialog="admin-pin-dialog">취소</button>
+          <button class="save-button" type="submit">확인</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 3. 직원 본인 PIN 변경 다이얼로그 -->
+    <dialog id="employee-pin-dialog" class="edit-dialog small-dialog">
+      <form id="employee-pin-form" method="dialog">
+        <div class="dialog-heading">
+          <div><p class="eyebrow">CHANGE MY PIN</p><h2>내 출퇴근 PIN 변경</h2></div>
+          <button class="dialog-close" type="button" data-close-dialog="employee-pin-dialog" aria-label="닫기">×</button>
+        </div>
+        <p id="pin-change-employee-label" class="edit-employee"></p>
+        <label for="current-emp-pin">현재 PIN (4자리)</label>
+        <input id="current-emp-pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="초기 PIN은 사번 숫자 4자리 (예: 0001)" required>
+        <label for="new-emp-pin">새 PIN (숫자 4자리)</label>
+        <input id="new-emp-pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="사용할 숫자 4자리 입력" required>
+        <p class="dialog-note">PIN을 분실한 경우 관리자에게 초기화를 요청할 수 있습니다.</p>
+        <div class="dialog-actions">
+          <button class="cancel-button" type="button" data-close-dialog="employee-pin-dialog">취소</button>
+          <button class="save-button" type="submit">PIN 변경</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 4. 직원 명단 관리 다이얼로그 -->
+    <dialog id="employees-dialog" class="edit-dialog wide-dialog">
+      <div class="dialog-body">
+        <div class="dialog-heading">
+          <div><p class="eyebrow">TEAM MEMBERS</p><h2>직원 명단 및 PIN 관리</h2></div>
+          <button class="dialog-close" type="button" data-close-dialog="employees-dialog" aria-label="닫기">×</button>
+        </div>
+        <p class="edit-employee">직원별 부서는 언제든 변경할 수 있습니다. 압출실 직원은 주간·야간 근무조를 선택할 수 있습니다.</p>
+
+        <form id="add-employee-form" class="inline-add-form">
+          <input id="new-emp-name" type="text" maxlength="20" placeholder="이름 (예: 홍길동)" required>
+          <select id="new-emp-dept">
+            <option value="부서 미정">부서 미정</option>
+            <option value="총무부">총무부</option>
+            <option value="압출실">압출실</option>
+            <option value="가공실">가공실</option>
+          </select>
+          <select id="new-emp-shift">
+            <option value="unspecified">근무조 미정</option>
+            <option value="day">주간</option>
+            <option value="night">야간</option>
+            <option value="fridayNight">금요일 야간 · 18:00–24:00</option>
+          </select>
+          <input id="new-emp-init-pin" type="text" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="초기 PIN (4자리)">
+          <button class="save-button" type="submit">+ 직원 추가</button>
+        </form>
+
+        <div class="emp-manage-list-wrap">
+          <table class="emp-manage-table">
+            <thead>
+              <tr><th>사번</th><th>이름</th><th>부서</th><th>기본 근무조</th><th>PIN 관리</th><th>삭제</th></tr>
+            </thead>
+            <tbody id="emp-manage-rows"></tbody>
+          </table>
+        </div>
+
+        <div class="dialog-actions">
+          <button class="cancel-button" type="button" data-close-dialog="employees-dialog">닫기</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- 5. 앱·클라우드 DB 및 GPS 설정 다이얼로그 -->
+    <dialog id="settings-dialog" class="edit-dialog wide-dialog">
+      <form id="settings-form" method="dialog">
+        <div class="dialog-heading">
+          <div><p class="eyebrow">APP & CLOUD SETTINGS</p><h2>앱 · 클라우드 DB · GPS 설정</h2></div>
+          <button class="dialog-close" type="button" data-close-dialog="settings-dialog" aria-label="닫기">×</button>
+        </div>
+
+        <section class="settings-section">
+          <div class="settings-section-head">
+            <h3>1. 실시간 클라우드 DB 연동 (Supabase)</h3>
+            <span id="cloud-status-pill" class="status-badge">미연결 (로컬 모드)</span>
+          </div>
+          <p class="dialog-note">
+            직원 각자 스마트폰에서 찍은 출퇴근 기록을 한곳에 모으려면 무료 <strong>Supabase</strong> 프로젝트의 URL과 Anon Key를 입력하세요.
+          </p>
+          <label for="supabase-url">Supabase Project URL</label>
+          <input id="supabase-url" type="url" placeholder="https://xxxxxxxxxxxx.supabase.co">
+          <label for="supabase-key">Supabase Anon Public Key</label>
+          <input id="supabase-key" type="password" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6...">
+          <div class="settings-btn-row">
+            <button id="copy-sql-button" class="secondary-button" type="button">📋 초기 테이블 생성 SQL 복사</button>
+            <button id="test-cloud-button" class="secondary-button" type="button">🔌 연결 테스트 및 동기화</button>
+          </div>
+          <details class="sql-guide">
+            <summary>클라우드 DB 3분 무료 개설 방법 보기</summary>
+            <ol>
+              <li><strong>supabase.com</strong> 에 무료 가입 후 <code>New Project</code>를 생성합니다.</li>
+              <li>좌측 메뉴 <code>SQL Editor</code>를 열고 위 <strong>[초기 테이블 생성 SQL 복사]</strong> 버튼을 눌러 붙여넣은 뒤 <code>Run</code>을 누릅니다.</li>
+              <li>좌측 하단 <code>Project Settings → Data API</code>에서 <strong>Project URL</strong>과 <strong>anon public key</strong>를 복사해 위 칸에 붙여넣고 저장하면 끝납니다.</li>
+            </ol>
+          </details>
+        </section>
+
+        <section class="settings-section">
+          <div class="settings-section-head">
+            <h3>2. 사업장 GPS 위치 확인 (대리/원격 출퇴근 방지)</h3>
+            <label class="remember-toggle">
+              <input id="gps-enabled" type="checkbox">
+              <span>GPS 반경 제한 사용</span>
+            </label>
+          </div>
+          <p class="dialog-note">사업장 주소: 경기도 양주시 광적면 연곡로 124번길 144. 사업장 현장에서 현재 좌표를 등록하고 300m 반경 확인을 켜야 출퇴근 기록이 가능합니다.</p>
+          <div class="gps-grid">
+            <div>
+              <label for="gps-lat">사업장 위도 (Latitude)</label>
+              <input id="gps-lat" type="number" step="any" placeholder="예: 37.5665">
+            </div>
+            <div>
+              <label for="gps-lng">사업장 경도 (Longitude)</label>
+              <input id="gps-lng" type="number" step="any" placeholder="예: 126.9780">
+            </div>
+            <div>
+              <label for="gps-radius">허용 반경 (m)</label>
+              <input id="gps-radius" type="number" min="30" max="5000" step="10" value="300">
+            </div>
+          </div>
+          <div class="settings-btn-row">
+            <button id="set-current-gps-button" class="secondary-button" type="button">📍 현재 내 위치를 사업장 좌표로 입력</button>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <div class="settings-section-head">
+            <h3>3. 관리자 PIN 번호 변경</h3>
+          </div>
+          <label for="new-admin-pin">새 관리자 PIN (4~8자리 숫자, 비워두면 기존 유지)</label>
+          <input id="new-admin-pin" type="password" inputmode="numeric" maxlength="8" placeholder="현재 기본값: 1234">
+        </section>
+
+        <div class="dialog-actions">
+          <button class="cancel-button" type="button" data-close-dialog="settings-dialog">취소</button>
+          <button class="save-button" type="submit">설정 저장</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 6. 스마트폰 홈 화면 앱 설치 안내 다이얼로그 -->
+    <dialog id="install-guide-dialog" class="edit-dialog small-dialog">
+      <div class="dialog-body">
+        <div class="dialog-heading">
+          <div><p class="eyebrow">INSTALL APP</p><h2>스마트폰 앱으로 설치하기</h2></div>
+          <button class="dialog-close" type="button" data-close-dialog="install-guide-dialog" aria-label="닫기">×</button>
+        </div>
+        <p class="edit-employee">앱스토어 없이 스마트폰 바탕화면에 <strong>오늘근무</strong> 아이콘을 추가해 일반 앱처럼 전체 화면으로 사용할 수 있습니다.</p>
+        <div class="install-steps">
+          <div class="install-step-card">
+            <strong>🤖 안드로이드 (Chrome / 삼성 인터넷)</strong>
+            <p>브라우저 우측 상단 메뉴(⋮) 또는 하단 메뉴를 누른 뒤 <strong>[앱 설치]</strong> 또는 <strong>[홈 화면에 추가]</strong>를 선택하세요.</p>
+          </div>
+          <div class="install-step-card">
+            <strong>🍎 아이폰 (Safari / Chrome)</strong>
+            <p>하단(또는 상단)의 <strong>공유 버튼(□↑)</strong>을 누른 뒤 메뉴에서 <strong>[홈 화면에 추가]</strong>를 선택하세요.</p>
+          </div>
+        </div>
+        <div class="dialog-actions">
+          <button class="save-button" type="button" data-close-dialog="install-guide-dialog">확인</button>
+        </div>
+      </div>
+    </dialog>
+
+    <script src="app.js"></script>
+  </body>
+</html>
