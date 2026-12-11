@@ -1,15 +1,5 @@
 const DEFAULT_EMPLOYEES = [
-  { id: "E001", name: "유성희", department: "총무부", shift: "unspecified", pin: "0001" },
-  { id: "E002", name: "이지유", department: "총무부", shift: "unspecified", pin: "0002" },
-  { id: "E003", name: "박태성", department: "가공실", shift: "unspecified", pin: "0003" },
-  { id: "E004", name: "박태도", department: "압출실", shift: "day", pin: "0004" },
-  { id: "E005", name: "이윤노", department: "압출실", shift: "day", pin: "0005" },
-  { id: "E006", name: "라봉호", department: "압출실", shift: "day", pin: "0006" },
-  { id: "E007", name: "권성준", department: "가공실", shift: "unspecified", pin: "0007" },
-  { id: "E008", name: "루벨", department: "압출실", shift: "day", pin: "0008" },
-  { id: "E009", name: "샤피쿨", department: "가공실", shift: "unspecified", pin: "0009" },
-  { id: "E010", name: "샤킬", department: "가공실", shift: "unspecified", pin: "0010" },
-  { id: "E011", name: "라뚤", department: "가공실", shift: "unspecified", pin: "0011" },
+  { id: "E001", name: "샘플 직원", department: "총무부", shift: "day", pin: "0001" },
 ];
 
 const SHIFTS = {
@@ -162,7 +152,6 @@ function loadEmployees() {
       const savedShift = shouldMigrateDepartment ? defaults.shift : emp.shift;
       return {
         ...emp,
-        name: emp.name === "권석준" ? "권성준" : emp.name,
         department,
         shift: department === "압출실"
           ? (["night", "fridayNight"].includes(savedShift) ? savedShift : "day")
