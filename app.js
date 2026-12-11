@@ -19,6 +19,10 @@ const STORAGE_KEY = "oneul-attendance-v1";
 const EMPLOYEES_KEY = "oneul-employees-v1";
 const SETTINGS_KEY = "oneul-settings-v1";
 const DEVICE_EMP_KEY = "oneul-my-device-emp-v1";
+const LAST_CLOUD_ACTIVITY_KEY = "oneul-last-cloud-activity-v1";
+const MONTHLY_CSV_LOG_KEY = "oneul-monthly-csv-log-v1";
+const CLOUD_INACTIVITY_WARN_DAYS = 6;
+const CLOUD_PHOTO_RETENTION_DAYS = 30;
 const OVERNIGHT_MAX_HOURS = 18;
 
 const SUPABASE_SETUP_SQL = `-- Supabase SQL Editor에 붙여넣고 Run을 눌러주세요
@@ -61,6 +65,11 @@ let activeRecordKey = null;
 let adminUnlocked = false;
 let deferredInstallPrompt = null;
 let inappBannerDismissed = false;
+let cloudInactivityBannerDismissed = false;
+let inactivityWarningInfo = null;
+let monthlyCsvBannerDismissed = false;
+let lastMonthlyBannerMonth = null;
+let lastAutoExportMinuteKey = "";
 let toastTimer;
 let cloudPushChain = Promise.resolve();
 let activeCameraStream = null;
@@ -236,6 +245,7 @@ function loadSettings() {
     gpsLng: "",
     gpsRadius: 300,
     photoMode: "checkin",
+    autoMonthlyCsv: true,
     adminPin: "1234",
   };
   let loaded = defaults;
@@ -245,6 +255,7 @@ function loadSettings() {
       loaded = { ...defaults, ...JSON.parse(saved) };
       if (!loaded.gpsRadius || loaded.gpsRadius === 200) loaded.gpsRadius = 300;
       if (!["checkin", "both", "off"].includes(loaded.photoMode)) loaded.photoMode = "checkin";
+      loaded.autoMonthlyCsv = loaded.autoMonthlyCsv !== false;
     }
   } catch {
     loaded = defaults;
@@ -252,6 +263,7 @@ function loadSettings() {
   const resolved = applySetupFromUrlHash(loaded);
   resolved.supabaseUrl = normalizeSupabaseUrl(resolved.supabaseUrl);
   resolved.supabaseKey = String(resolved.supabaseKey || "").trim();
+  resolved.autoMonthlyCsv = resolved.autoMonthlyCsv !== false;
   return resolved;
 }
 
@@ -300,23 +312,77 @@ function loadRecords() {
   }
 }
 
-function pruneOldPhotos(maxAgeDays) {
-  const cutoff = Date.now() - maxAgeDays * 86400000;
+function getRecordPhotoTimestamp(rec, field = "checkInPhoto") {
+  if (!rec || typeof rec !== "object") return 0;
+  const candidates =
+    field === "checkOutPhoto"
+      ? [rec.checkOut, rec.checkIn, rec.updatedAt, rec.editedAt]
+      : [rec.checkIn, rec.checkOut, rec.updatedAt, rec.editedAt];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const ms = Date.parse(candidate);
+    if (!Number.isNaN(ms) && ms > 0) return ms;
+  }
+  if (rec.date) {
+    const ms = Date.parse(`${rec.date}T23:59:59`);
+    if (!Number.isNaN(ms) && ms > 0) return ms;
+  }
+  return 0;
+}
+
+function pruneOldPhotos(maxAgeDays = CLOUD_PHOTO_RETENTION_DAYS, nowMs = Date.now()) {
+  const cutoff = nowMs - maxAgeDays * 86400000;
   let pruned = false;
   for (const rec of Object.values(records)) {
-    const refTime = rec?.checkIn ? new Date(rec.checkIn).getTime() : 0;
-    if (refTime && refTime < cutoff) {
-      if (rec.checkInPhoto) {
-        delete rec.checkInPhoto;
-        pruned = true;
-      }
-      if (rec.checkOutPhoto) {
-        delete rec.checkOutPhoto;
-        pruned = true;
-      }
+    if (!rec || typeof rec !== "object") continue;
+    const checkInTime = getRecordPhotoTimestamp(rec, "checkInPhoto");
+    if (rec.checkInPhoto && checkInTime > 0 && checkInTime < cutoff) {
+      delete rec.checkInPhoto;
+      pruned = true;
+    }
+    const checkOutTime = getRecordPhotoTimestamp(rec, "checkOutPhoto");
+    if (rec.checkOutPhoto && checkOutTime > 0 && checkOutTime < cutoff) {
+      delete rec.checkOutPhoto;
+      pruned = true;
     }
   }
   return pruned;
+}
+
+function hasExpiredCloudPhotos(recordMap, retentionDays = CLOUD_PHOTO_RETENTION_DAYS, nowMs = Date.now()) {
+  if (!recordMap || typeof recordMap !== "object") return false;
+  const cutoff = nowMs - retentionDays * 86400000;
+  for (const rec of Object.values(recordMap)) {
+    if (!rec || typeof rec !== "object") continue;
+    if (rec.checkInPhoto) {
+      const ts = getRecordPhotoTimestamp(rec, "checkInPhoto");
+      if (ts > 0 && ts < cutoff) return true;
+    }
+    if (rec.checkOutPhoto) {
+      const ts = getRecordPhotoTimestamp(rec, "checkOutPhoto");
+      if (ts > 0 && ts < cutoff) return true;
+    }
+  }
+  return false;
+}
+
+function buildCloudRecordsPayload(recordMap = records, retentionDays = CLOUD_PHOTO_RETENTION_DAYS, nowMs = Date.now()) {
+  const cutoff = nowMs - retentionDays * 86400000;
+  const next = {};
+  for (const [key, rec] of Object.entries(recordMap || {})) {
+    if (!rec || typeof rec !== "object") continue;
+    const copy = { ...rec };
+    if (copy.checkInPhoto) {
+      const ts = getRecordPhotoTimestamp(copy, "checkInPhoto");
+      if (ts > 0 && ts < cutoff) delete copy.checkInPhoto;
+    }
+    if (copy.checkOutPhoto) {
+      const ts = getRecordPhotoTimestamp(copy, "checkOutPhoto");
+      if (ts > 0 && ts < cutoff) delete copy.checkOutPhoto;
+    }
+    next[key] = copy;
+  }
+  return next;
 }
 
 function saveRecords(syncCloud = true) {
@@ -383,8 +449,11 @@ function describeSupabaseError(status = 0, bodyText = "", rawError = null) {
   if (status === 403 || /42501|row-level security|permission denied/i.test(bodyText)) {
     return "권한 차단(HTTP 403): RLS 정책이 적용되지 않았습니다. [📋 초기 테이블 생성 SQL 복사] 전체를 SQL Editor에서 다시 Run 해 주세요.";
   }
+  if (status === 540 || status === 503 || status === 521 || /paused|inactive/i.test(bodyText)) {
+    return "프로젝트 일시정지(Paused): 7일 이상 미사용으로 Supabase DB가 멈춰 있습니다. supabase.com에서 [Restore project]를 눌러 복구해 주세요.";
+  }
   if (!status) {
-    return "서버 연결 실패: Supabase Project URL(https://xxxx.supabase.co)과 인터넷 연결을 확인해 주세요.";
+    return "서버 연결 실패: 7일 미사용으로 Supabase 프로젝트가 일시정지(Paused)되었거나 URL/인터넷 연결에 문제가 있습니다. [📖 다시 세팅·복구 방법]을 확인해 주세요.";
   }
   const shortBody = String(bodyText || "").replace(/\s+/g, " ").trim().slice(0, 120);
   return `클라우드 통신 오류(HTTP ${status}): ${shortBody || rawError?.message || "알 수 없는 오류"}`;
@@ -406,6 +475,123 @@ function setCloudTestResult(message = "", isError = false) {
   box.textContent = message;
   box.classList.toggle("is-error", Boolean(isError));
   box.classList.remove("hidden");
+}
+
+function getLatestRecordActivityTime(recordMap = records) {
+  let latestMs = 0;
+  for (const rec of Object.values(recordMap || {})) {
+    if (!rec || typeof rec !== "object") continue;
+    for (const candidate of [rec.checkOut, rec.checkIn, rec.updatedAt, rec.editedAt]) {
+      if (!candidate) continue;
+      const ms = Date.parse(candidate);
+      if (!Number.isNaN(ms) && ms > latestMs) latestMs = ms;
+    }
+    if (rec.date) {
+      const ms = Date.parse(`${rec.date}T00:00:00`);
+      if (!Number.isNaN(ms) && ms > latestMs) latestMs = ms;
+    }
+  }
+  return latestMs;
+}
+
+function getLastCloudActivityMs(remoteUpdatedAt = null, recordMap = records) {
+  let latestMs = 0;
+  try {
+    const saved = localStorage.getItem(LAST_CLOUD_ACTIVITY_KEY);
+    if (saved) {
+      const ms = Date.parse(saved);
+      if (!Number.isNaN(ms) && ms > latestMs) latestMs = ms;
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+  if (remoteUpdatedAt) {
+    const remoteMs = Date.parse(remoteUpdatedAt);
+    if (!Number.isNaN(remoteMs) && remoteMs > latestMs) latestMs = remoteMs;
+  }
+  const recordMs = getLatestRecordActivityTime(recordMap);
+  if (recordMs > latestMs) latestMs = recordMs;
+  return latestMs;
+}
+
+function recordCloudActivity(iso = new Date().toISOString()) {
+  try {
+    localStorage.setItem(LAST_CLOUD_ACTIVITY_KEY, iso);
+  } catch {
+    // Ignore storage write failure
+  }
+}
+
+function evaluateCloudInactivity(options = {}) {
+  if (!isCloudConfigured()) return null;
+  const {
+    nowMs = Date.now(),
+    remoteUpdatedAt = null,
+    recordMap = records,
+    connectionFailed = false,
+    status = 0,
+    bodyText = "",
+  } = options;
+  const lastMs = getLastCloudActivityMs(remoteUpdatedAt, recordMap);
+  const elapsedDays = lastMs > 0 ? Math.max(0, Math.floor((nowMs - lastMs) / 86400000)) : 0;
+  const looksPaused =
+    Boolean(connectionFailed) &&
+    (status === 0 ||
+      status === 503 ||
+      status === 521 ||
+      status === 540 ||
+      /paused|inactive/i.test(bodyText || "") ||
+      elapsedDays >= CLOUD_INACTIVITY_WARN_DAYS);
+  if (looksPaused) {
+    return {
+      days: Math.max(elapsedDays, 7),
+      paused: true,
+      lastActivityIso: lastMs ? new Date(lastMs).toISOString() : "",
+    };
+  }
+  if (lastMs > 0 && nowMs - lastMs >= CLOUD_INACTIVITY_WARN_DAYS * 86400000) {
+    return {
+      days: elapsedDays,
+      paused: false,
+      lastActivityIso: new Date(lastMs).toISOString(),
+    };
+  }
+  return null;
+}
+
+function updateCloudInactivityBanner() {
+  const banner = $("#cloud-inactivity-banner");
+  if (!banner) return;
+  if (!isCloudConfigured() || cloudInactivityBannerDismissed || !inactivityWarningInfo) {
+    banner.classList.add("hidden");
+    banner.classList.remove("is-paused");
+    return;
+  }
+  const titleEl = $("#inactivity-banner-title");
+  const descEl = $("#inactivity-banner-desc");
+  const keepaliveBtn = $("#keepalive-sync-button");
+  if (inactivityWarningInfo.paused) {
+    banner.classList.add("is-paused");
+    if (titleEl) {
+      titleEl.textContent = "⚠️ 클라우드 DB가 7일 이상 미사용으로 일시정지되었거나 연결되지 않았습니다";
+    }
+    if (descEl) {
+      descEl.textContent =
+        "supabase.com 대시보드에서 [Restore project]를 눌러 재개한 뒤 [↻ 지금 접속 유지]를 누르세요. 90일이 지났다면 [📖 다시 세팅·복구 방법]을 확인해 주세요.";
+    }
+    if (keepaliveBtn) keepaliveBtn.textContent = "↻ 복구 후 다시 연결";
+  } else {
+    banner.classList.remove("is-paused");
+    if (titleEl) {
+      titleEl.textContent = `⏰ 클라우드 DB를 ${inactivityWarningInfo.days}일 연속 사용하지 않아 곧 일시정지될 수 있습니다`;
+    }
+    if (descEl) {
+      descEl.textContent =
+        "Supabase 무료 플랜은 7일 연속 미사용 시 자동 일시정지됩니다. [↻ 지금 접속 유지] 버튼을 한 번 누르면 타이머가 초기화됩니다.";
+    }
+    if (keepaliveBtn) keepaliveBtn.textContent = "↻ 지금 접속 유지";
+  }
+  banner.classList.remove("hidden");
 }
 
 function updateSyncStatusUI(overrideState = null) {
@@ -580,6 +766,10 @@ function applyRemoteSettings(remote) {
       changed = true;
     }
   }
+  if (remote.backup && typeof remote.backup === "object" && typeof remote.backup.autoMonthlyCsv === "boolean") {
+    settings.autoMonthlyCsv = remote.backup.autoMonthlyCsv;
+    changed = true;
+  }
   if (changed) saveSettings();
 }
 
@@ -609,7 +799,9 @@ async function fetchRemoteSyncRow() {
 async function pullCloudState(silent = true) {
   if (!isCloudConfigured()) {
     cloudSyncState = { status: "local", message: "", lastSyncedAt: null };
+    inactivityWarningInfo = null;
     updateSyncStatusUI();
+    updateCloudInactivityBanner();
     return false;
   }
   updateSyncStatusUI("syncing");
@@ -617,9 +809,24 @@ async function pullCloudState(silent = true) {
     const row = await fetchRemoteSyncRow();
     if (row && row.data) {
       const remote = row.data;
+      const remoteHadExpiredPhotos = Boolean(
+        remote.records && hasExpiredCloudPhotos(remote.records, CLOUD_PHOTO_RETENTION_DAYS)
+      );
       if (remote.records && typeof remote.records === "object") {
         records = mergeRecordMaps(records, remote.records);
         saveRecords(false);
+      }
+      const warningBeforeUpdate = evaluateCloudInactivity({
+        remoteUpdatedAt: row.updated_at || null,
+        recordMap: remote.records || records,
+      });
+      if (warningBeforeUpdate) {
+        inactivityWarningInfo = warningBeforeUpdate;
+        updateCloudInactivityBanner();
+      } else {
+        recordCloudActivity(row.updated_at || new Date().toISOString());
+        inactivityWarningInfo = null;
+        updateCloudInactivityBanner();
       }
       let needPushLocalEmployees = false;
       if (Array.isArray(remote.employees) && remote.employees.length > 0) {
@@ -637,8 +844,11 @@ async function pullCloudState(silent = true) {
       updateEmployeeCard();
       updateSummary();
       renderTable();
-      if (needPushLocalEmployees) {
-        const pushed = await pushCloudState({ pushEmployees: true });
+      if (needPushLocalEmployees || remoteHadExpiredPhotos) {
+        const pushed = await pushCloudState({
+          pushEmployees: needPushLocalEmployees,
+          keepInactivityWarning: Boolean(inactivityWarningInfo),
+        });
         if (!pushed) return false;
       }
     } else {
@@ -654,6 +864,15 @@ async function pullCloudState(silent = true) {
     const reason = describeSupabaseError(error?.status, error?.bodyText, error);
     cloudSyncState = { status: "error", message: reason, lastSyncedAt: null };
     updateSyncStatusUI("error");
+    const inactivity = evaluateCloudInactivity({
+      connectionFailed: true,
+      status: error?.status || 0,
+      bodyText: error?.bodyText || error?.message || "",
+    });
+    if (inactivity) {
+      inactivityWarningInfo = inactivity;
+      updateCloudInactivityBanner();
+    }
     if ($("#settings-dialog")?.open) {
       setCloudTestResult(reason, true);
     }
@@ -666,7 +885,7 @@ function pushCloudState(options = {}) {
   if (!isCloudConfigured()) return Promise.resolve(false);
   const run = async () => {
     const baseUrl = normalizeSupabaseUrl(settings.supabaseUrl);
-    const { pushEmployees = false, pushSettings = false } = options;
+    const { pushEmployees = false, pushSettings = false, keepInactivityWarning = false } = options;
     const maxAttempts = 3;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -708,11 +927,18 @@ function pushCloudState(options = {}) {
           ? { photoMode: settings.photoMode }
           : (remoteData?.camera || { photoMode: settings.photoMode });
 
+        const nextBackup = pushSettings
+          ? { autoMonthlyCsv: settings.autoMonthlyCsv !== false }
+          : (remoteData?.backup || { autoMonthlyCsv: settings.autoMonthlyCsv !== false });
+
+        const cloudRecords = buildCloudRecordsPayload(records, CLOUD_PHOTO_RETENTION_DAYS);
+
         const nextData = {
-          records,
+          records: cloudRecords,
           employees: nextEmployees,
           gps: nextGps,
           camera: nextCamera,
+          backup: nextBackup,
         };
         const nextUpdatedAt = new Date().toISOString();
 
@@ -743,6 +969,12 @@ function pushCloudState(options = {}) {
               populateEmployeeSelect();
             }
             if (!pushSettings && remoteData) applyRemoteSettings(remoteData);
+            recordCloudActivity(nextUpdatedAt);
+            if (!keepInactivityWarning) {
+              inactivityWarningInfo = null;
+              cloudInactivityBannerDismissed = false;
+              updateCloudInactivityBanner();
+            }
             cloudSyncState = { status: "connected", message: "", lastSyncedAt: new Date().toISOString() };
             updateSyncStatusUI("connected");
             updateEmployeeCard();
@@ -769,6 +1001,12 @@ function pushCloudState(options = {}) {
           err.bodyText = bodyText;
           throw err;
         }
+        recordCloudActivity(nextUpdatedAt);
+        if (!keepInactivityWarning) {
+          inactivityWarningInfo = null;
+          cloudInactivityBannerDismissed = false;
+          updateCloudInactivityBanner();
+        }
         cloudSyncState = { status: "connected", message: "", lastSyncedAt: new Date().toISOString() };
         updateSyncStatusUI("connected");
         return true;
@@ -778,6 +1016,15 @@ function pushCloudState(options = {}) {
           const reason = describeSupabaseError(error?.status, error?.bodyText, error);
           cloudSyncState = { status: "error", message: reason, lastSyncedAt: null };
           updateSyncStatusUI("error");
+          const inactivity = evaluateCloudInactivity({
+            connectionFailed: true,
+            status: error?.status || 0,
+            bodyText: error?.bodyText || error?.message || "",
+          });
+          if (inactivity) {
+            inactivityWarningInfo = inactivity;
+            updateCloudInactivityBanner();
+          }
           if ($("#settings-dialog")?.open) {
             setCloudTestResult(reason, true);
           }
@@ -863,10 +1110,16 @@ function updateClock() {
     second: "2-digit",
     hour12: false,
   }).format(now);
-  const todayFormatted = formatDate(localDateKey());
+  const todayFormatted = formatDate(localDateKey(now));
   $("#today-label").textContent = todayFormatted;
   const mobileDate = $("#mobile-date");
   if (mobileDate) mobileDate.textContent = todayFormatted;
+
+  const minuteKey = `${localDateKey(now)} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  if (minuteKey !== lastAutoExportMinuteKey) {
+    lastAutoExportMinuteKey = minuteKey;
+    if (adminUnlocked) checkAutoMonthlyCsvExport(now);
+  }
 }
 
 function selectedEmployee() {
@@ -1544,6 +1797,208 @@ function exportCsv() {
   URL.revokeObjectURL(url);
 }
 
+function loadMonthlyCsvLog() {
+  try {
+    const raw = localStorage.getItem(MONTHLY_CSV_LOG_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveMonthlyCsvLog(logMap) {
+  try {
+    localStorage.setItem(MONTHLY_CSV_LOG_KEY, JSON.stringify(logMap || {}));
+  } catch {
+    // Ignore storage write failure
+  }
+}
+
+function formatYearMonth(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  return `${year}-${month}`;
+}
+
+function getDatesInMonth(yearMonth, maxDateKey = null) {
+  const [yearStr, monthStr] = String(yearMonth || "").split("-");
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  if (!year || !month || month < 1 || month > 12) return [];
+  const lastDay = new Date(year, month, 0).getDate();
+  const dates = [];
+  for (let day = 1; day <= lastDay; day += 1) {
+    const dateKey = `${yearStr}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    if (maxDateKey && dateKey > maxDateKey) break;
+    dates.push(dateKey);
+  }
+  return dates;
+}
+
+function buildMonthlyCsvContent(yearMonth, department = "all") {
+  const dates = getDatesInMonth(yearMonth);
+  const filteredEmployees = employees.filter(
+    (employee) => department === "all" || employee.department === department
+  );
+  const csvRows = [
+    ["날짜", "직원번호", "이름", "부서", "근무조", "출근", "퇴근", "출근거리(m)", "퇴근거리(m)", "사진인증", "상태"],
+  ];
+
+  for (const date of dates) {
+    for (const employee of filteredEmployees) {
+      const attendance = Object.entries(records)
+        .filter(([key, record]) => key.startsWith(`${date}|`) && record.employeeId === employee.id)
+        .map(([, record]) => ({ employee, shift: record.shift, record }));
+      const rowItems = attendance.length
+        ? attendance
+        : [{ employee, shift: employee.shift, record: null }];
+      for (const item of rowItems) {
+        const rec = item.record;
+        const status =
+          rec?.checkIn && rec?.checkOut
+            ? "퇴근 완료"
+            : rec?.checkIn
+              ? "근무 중"
+              : "미출근";
+        const photoNote =
+          rec?.checkInPhoto && rec?.checkOutPhoto
+            ? "출근·퇴근"
+            : rec?.checkInPhoto
+              ? "출근"
+              : rec?.checkOutPhoto
+                ? "퇴근"
+                : "-";
+        csvRows.push([
+          date,
+          item.employee.id,
+          item.employee.name,
+          item.employee.department,
+          SHIFTS[item.shift]?.label || item.shift,
+          formatTime(rec?.checkIn, date),
+          formatTime(rec?.checkOut, date),
+          typeof rec?.checkInGps?.distance === "number" ? rec.checkInGps.distance : "-",
+          typeof rec?.checkOutGps?.distance === "number" ? rec.checkOutGps.distance : "-",
+          photoNote,
+          status,
+        ]);
+      }
+    }
+  }
+
+  return {
+    content: "\uFEFF" + csvRows.map((row) => row.map(escapeCsv).join(",")).join("\r\n"),
+    rowCount: csvRows.length - 1,
+  };
+}
+
+function updateMonthlyCsvStatusNote() {
+  const note = $("#monthly-csv-status-note");
+  if (!note) return;
+  const log = loadMonthlyCsvLog();
+  const months = Object.keys(log).sort();
+  if (!months.length) {
+    note.textContent = "아직 자동 내보내기 이력이 없습니다.";
+    return;
+  }
+  const latestMonth = months[months.length - 1];
+  const exportedIso = log[latestMonth];
+  const exportedDate = exportedIso ? new Date(exportedIso) : null;
+  const whenText =
+    exportedDate && !Number.isNaN(exportedDate.getTime())
+      ? ` (${formatDate(localDateKey(exportedDate))} 처리)`
+      : "";
+  note.textContent = `최근 자동 내보내기 완료: ${latestMonth}${whenText}`;
+}
+
+function exportMonthlyCsv(yearMonth = null, options = {}) {
+  const { department = "all", markAutoExported = false } = options;
+  const resolvedYm = (yearMonth || ($("#filter-date")?.value || localDateKey()).slice(0, 7)).trim();
+  const { content, rowCount } = buildMonthlyCsvContent(resolvedYm, department);
+  const filename = `월간근태기록_${resolvedYm}.csv`;
+
+  if (typeof URL?.createObjectURL === "function") {
+    const url = URL.createObjectURL(new Blob([content], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  if (markAutoExported) {
+    const log = loadMonthlyCsvLog();
+    log[resolvedYm] = new Date().toISOString();
+    saveMonthlyCsvLog(log);
+    updateMonthlyCsvStatusNote();
+  }
+
+  return { yearMonth: resolvedYm, rowCount, filename, content };
+}
+
+function hasAnyRecordInMonth(yearMonth, recordMap = records) {
+  const prefix = `${yearMonth}-`;
+  return Object.keys(recordMap || {}).some((key) => key.startsWith(prefix));
+}
+
+function getPendingAutoExportMonth(now = new Date(), exportedMap = loadMonthlyCsvLog(), recordMap = records) {
+  const year = now.getFullYear();
+  const month = now.getMonth() + 1;
+  const day = now.getDate();
+  const lastDay = new Date(year, month, 0).getDate();
+  const currentYm = `${year}-${String(month).padStart(2, "0")}`;
+
+  if (day === lastDay && !exportedMap?.[currentYm]) {
+    return { yearMonth: currentYm, reason: "month_end" };
+  }
+
+  const prevMonthDate = new Date(year, month - 2, 1);
+  const prevYm = formatYearMonth(prevMonthDate);
+  if (!exportedMap?.[prevYm] && hasAnyRecordInMonth(prevYm, recordMap)) {
+    return { yearMonth: prevYm, reason: "missed_month_end" };
+  }
+
+  return null;
+}
+
+function updateMonthlyCsvBanner(yearMonth = null, reason = "month_end") {
+  const banner = $("#monthly-csv-banner");
+  if (!banner) return;
+  if (!yearMonth || monthlyCsvBannerDismissed) {
+    banner.classList.add("hidden");
+    return;
+  }
+  const titleEl = $("#monthly-csv-banner-title");
+  const descEl = $("#monthly-csv-banner-desc");
+  if (titleEl) {
+    titleEl.textContent = `📥 ${yearMonth} 월간 근태 CSV 자동 내보내기 완료`;
+  }
+  if (descEl) {
+    descEl.textContent =
+      reason === "missed_month_end"
+        ? `지난달(${yearMonth}) 말일 백업이 누락되어 전체 월간 CSV 다운로드를 실행했습니다. 파일이 보이지 않으면 오른쪽 버튼으로 다시 저장할 수 있습니다.`
+        : `매달 말일 자동 백업 설정에 따라 ${yearMonth} 전체 월간 근태 CSV를 다운로드했습니다. 파일이 보이지 않으면 오른쪽 버튼으로 다시 저장하세요.`;
+  }
+  banner.classList.remove("hidden");
+}
+
+function checkAutoMonthlyCsvExport(now = new Date()) {
+  if (settings.autoMonthlyCsv === false || !adminUnlocked) return null;
+  const pending = getPendingAutoExportMonth(now);
+  if (!pending) return null;
+
+  lastMonthlyBannerMonth = pending.yearMonth;
+  monthlyCsvBannerDismissed = false;
+  const result = exportMonthlyCsv(pending.yearMonth, {
+    department: "all",
+    markAutoExported: true,
+  });
+  updateMonthlyCsvBanner(pending.yearMonth, pending.reason);
+  showToast(`📥 ${pending.yearMonth} 월간 근태 CSV가 자동으로 내보내졌습니다.`);
+  return result;
+}
+
 function populateEmployeeSelect() {
   const select = $("#employee-select");
   const previousValue = select.value;
@@ -1594,7 +2049,10 @@ function switchTab(view) {
   $("#employee-view").classList.toggle("hidden", view !== "employee");
   $("#admin-view").classList.toggle("hidden", view !== "admin");
   $("#admin-lock-icon").textContent = adminUnlocked ? "🔓" : "🔒";
-  if (view === "admin") renderTable();
+  if (view === "admin") {
+    renderTable();
+    if (adminUnlocked) checkAutoMonthlyCsvExport();
+  }
 }
 
 function updateInstallEnvironmentUI() {
@@ -1655,6 +2113,9 @@ function initialize() {
   updateSyncStatusUI();
   updateGpsStatusUI();
   updateCameraStatusUI();
+  updateMonthlyCsvStatusNote();
+  inactivityWarningInfo = evaluateCloudInactivity();
+  updateCloudInactivityBanner();
   updateEmployeeCard();
   updateSummary();
   renderTable();
@@ -1995,7 +2456,7 @@ function initialize() {
     renderTable();
   });
 
-  // 앱·클라우드·GPS·카메라 설정
+  // 앱·클라우드·GPS·카메라·자동백업 설정
   $("#settings-button").addEventListener("click", () => {
     $("#supabase-url").value = settings.supabaseUrl || "";
     $("#supabase-key").value = settings.supabaseKey || "";
@@ -2004,6 +2465,7 @@ function initialize() {
     $("#gps-lng").value = settings.gpsLng || "";
     $("#gps-radius").value = settings.gpsRadius || 300;
     $("#photo-mode").value = settings.photoMode || "checkin";
+    if ($("#auto-monthly-csv")) $("#auto-monthly-csv").checked = settings.autoMonthlyCsv !== false;
     $("#new-admin-pin").value = "";
     const previewInput = $("#share-link-preview");
     previewInput.value = "";
@@ -2013,6 +2475,7 @@ function initialize() {
     } else {
       setCloudTestResult("");
     }
+    updateMonthlyCsvStatusNote();
     updateSyncStatusUI();
     $("#settings-dialog").showModal();
   });
@@ -2125,6 +2588,9 @@ function initialize() {
     settings.gpsLng = $("#gps-lng").value.trim();
     settings.gpsRadius = Number($("#gps-radius").value) || 300;
     settings.photoMode = $("#photo-mode").value || "checkin";
+    if ($("#auto-monthly-csv")) {
+      settings.autoMonthlyCsv = $("#auto-monthly-csv").checked;
+    }
 
     const newAdminPin = $("#new-admin-pin").value.trim();
     if (newAdminPin) {
@@ -2136,6 +2602,7 @@ function initialize() {
     }
 
     saveSettings();
+    updateMonthlyCsvStatusNote();
     if (isCloudConfigured()) {
       setCloudTestResult("설정 저장 및 클라우드 동기화 중...", false);
       const pushed = await pushCloudState({ pushSettings: true });
@@ -2151,7 +2618,9 @@ function initialize() {
     }
 
     cloudSyncState = { status: "local", message: "", lastSyncedAt: null };
+    inactivityWarningInfo = null;
     updateSyncStatusUI();
+    updateCloudInactivityBanner();
     $("#settings-dialog").close();
     showToast("앱 설정이 저장되었습니다.");
   });
@@ -2167,6 +2636,44 @@ function initialize() {
       updateSummary();
       renderTable();
       showToast("화면을 최신 상태로 새로고침했습니다.");
+    }
+  });
+
+  // 클라우드 6일 미사용 경고 / 복구 안내 버튼
+  $("#keepalive-sync-button").addEventListener("click", async () => {
+    if (!isCloudConfigured()) return;
+    const btn = $("#keepalive-sync-button");
+    if (btn) btn.disabled = true;
+    const ok = await pushCloudState({});
+    if (btn) btn.disabled = false;
+    if (ok) {
+      showToast("클라우드 DB 접속을 갱신했습니다. 7일 일시정지 카운트가 초기화되었습니다.");
+    } else {
+      showToast(cloudSyncState.message || "DB에 연결할 수 없습니다. [다시 세팅·복구 방법]을 확인해 주세요.", true);
+    }
+  });
+
+  $("#open-recovery-guide-button").addEventListener("click", () => {
+    $("#recovery-guide-dialog").showModal();
+  });
+
+  $("#settings-recovery-guide-button").addEventListener("click", () => {
+    $("#recovery-guide-dialog").showModal();
+  });
+
+  $("#dismiss-inactivity-banner").addEventListener("click", () => {
+    cloudInactivityBannerDismissed = true;
+    updateCloudInactivityBanner();
+  });
+
+  $("#recovery-open-settings-button").addEventListener("click", () => {
+    $("#recovery-guide-dialog").close();
+    if (adminUnlocked) {
+      $("#settings-button").click();
+    } else {
+      $("#admin-pin-input").value = "";
+      $("#admin-pin-error").classList.add("hidden");
+      $("#admin-pin-dialog").showModal();
     }
   });
 
@@ -2203,6 +2710,21 @@ function initialize() {
   $("#filter-date").addEventListener("change", renderTable);
   $("#filter-department").addEventListener("change", renderTable);
   $("#export-button").addEventListener("click", exportCsv);
+  $("#export-monthly-button").addEventListener("click", () => {
+    const ym = ($("#filter-date").value || localDateKey()).slice(0, 7);
+    const department = $("#filter-department").value;
+    exportMonthlyCsv(ym, { department });
+    showToast(`${ym} 월간 근태 CSV 파일을 내보냈습니다.`);
+  });
+  $("#monthly-csv-banner-download").addEventListener("click", () => {
+    const ym = lastMonthlyBannerMonth || ($("#filter-date").value || localDateKey()).slice(0, 7);
+    exportMonthlyCsv(ym, { markAutoExported: true, department: "all" });
+    showToast(`${ym} 월간 근태 CSV 파일을 저장했습니다.`);
+  });
+  $("#dismiss-monthly-csv-banner").addEventListener("click", () => {
+    monthlyCsvBannerDismissed = true;
+    $("#monthly-csv-banner").classList.add("hidden");
+  });
   $("#attendance-rows").addEventListener("click", (event) => {
     const photoBtn = event.target.closest("[data-view-photo]");
     if (photoBtn) {

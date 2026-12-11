@@ -48,6 +48,18 @@
         </div>
       </div>
 
+      <div id="cloud-inactivity-banner" class="inactivity-banner hidden" role="alert">
+        <div class="inactivity-banner-copy">
+          <strong id="inactivity-banner-title"></strong>
+          <p id="inactivity-banner-desc"></p>
+        </div>
+        <div class="inactivity-banner-actions">
+          <button id="keepalive-sync-button" class="inactivity-action-btn" type="button">↻ 지금 접속 유지</button>
+          <button id="open-recovery-guide-button" class="inactivity-guide-btn" type="button">📖 다시 세팅·복구 방법</button>
+          <button id="dismiss-inactivity-banner" class="inapp-close-btn" type="button" aria-label="경고 닫기">×</button>
+        </div>
+      </div>
+
       <main>
         <section class="welcome-row">
           <div>
@@ -177,12 +189,26 @@
               <button id="settings-button" class="secondary-button" type="button">
                 <span aria-hidden="true">⚙</span> <span>앱·클라우드 설정</span>
               </button>
-              <button id="export-button" class="export-button" type="button">
-                <span aria-hidden="true">↓</span> <span>CSV 내보내기</span>
+              <button id="export-button" class="export-button" type="button" title="선택한 날짜의 근태 기록을 CSV로 내보내기">
+                <span aria-hidden="true">↓</span> <span>일간 CSV</span>
+              </button>
+              <button id="export-monthly-button" class="export-button export-monthly-button" type="button" title="선택한 날짜가 속한 월의 전체 근태 기록을 CSV로 내보내기">
+                <span aria-hidden="true">↓</span> <span>월간 CSV</span>
               </button>
               <button id="lock-admin-button" class="secondary-button" type="button" title="관리자 화면 잠금">
                 <span aria-hidden="true">🔒</span> <span>잠금</span>
               </button>
+            </div>
+          </div>
+
+          <div id="monthly-csv-banner" class="monthly-csv-banner hidden" role="status">
+            <div class="inactivity-banner-copy">
+              <strong id="monthly-csv-banner-title"></strong>
+              <p id="monthly-csv-banner-desc"></p>
+            </div>
+            <div class="inactivity-banner-actions">
+              <button id="monthly-csv-banner-download" class="inapp-open-btn" type="button">↓ 월간 CSV 저장</button>
+              <button id="dismiss-monthly-csv-banner" class="inapp-close-btn" type="button" aria-label="안내 닫기">×</button>
             </div>
           </div>
 
@@ -258,7 +284,7 @@
                 <p>선택한 날짜에 해당하는 근태 기록이 없습니다.</p>
               </div>
             </div>
-            <div class="table-footnote"><span aria-hidden="true">ⓘ</span> 출퇴근 시 확인된 GPS 거리와 현장 사진은 '인증' 열에서 확인할 수 있으며, 클라우드 연결 시 병합 동기화됩니다.</div>
+            <div class="table-footnote"><span aria-hidden="true">ⓘ</span> 출퇴근 시 확인된 GPS 거리와 현장 사진(클라우드는 최근 30일분 보관)은 '인증' 열에서 확인할 수 있으며, 클라우드 연결 시 병합 동기화됩니다.</div>
           </section>
         </section>
       </main>
@@ -396,6 +422,7 @@
             <button id="copy-sql-button" class="secondary-button" type="button">📋 초기 테이블 생성 SQL 복사</button>
             <button id="test-cloud-button" class="secondary-button" type="button">🔌 연결 테스트 및 동기화</button>
             <button id="push-employees-cloud-button" class="secondary-button" type="button">⬆ 이 기기 직원 명단 클라우드로 올리기</button>
+            <button id="settings-recovery-guide-button" class="secondary-button" type="button">📖 일시정지 복구·재설정 방법</button>
           </div>
           <div id="cloud-test-result" class="cloud-test-result hidden" role="status" aria-live="polite"></div>
           <details class="sql-guide">
@@ -440,7 +467,7 @@
           <div class="settings-section-head">
             <h3>3. 현장 실시간 카메라 촬영 (대리 출근 방지)</h3>
           </div>
-          <p class="dialog-note">갤러리 사진 선택을 막고, 출퇴근 순간 스마트폰 카메라로 현장을 실시간 촬영해 관리자 화면에 기록합니다.</p>
+          <p class="dialog-note">갤러리 사진 선택을 막고, 출퇴근 순간 스마트폰 카메라로 현장을 실시간 촬영해 관리자 화면에 기록합니다. 클라우드 DB 용량과 속도를 유지하기 위해 현장 사진은 최근 30일분만 클라우드에 저장됩니다. (출퇴근 시간·GPS 기록은 계속 유지됩니다.)</p>
           <label for="photo-mode">사진 촬영 적용 범위</label>
           <select id="photo-mode">
             <option value="checkin">출근 시에만 실시간 촬영 (권장)</option>
@@ -451,7 +478,21 @@
 
         <section class="settings-section">
           <div class="settings-section-head">
-            <h3>4. 직원 스마트폰 자동 설정 링크 배포</h3>
+            <h3>4. 매달 말일 월간 근태 CSV 자동 내보내기</h3>
+            <label class="remember-toggle">
+              <input id="auto-monthly-csv" type="checkbox" checked>
+              <span>매달 말일 자동 내보내기 사용</span>
+            </label>
+          </div>
+          <p class="dialog-note">
+            매달 말일(또는 말일이 휴무인 경우 다음 달 초)에 관리자 화면(근태 관리)을 열면 해당 월 전체 출퇴근 기록 CSV를 자동으로 다운로드합니다.
+          </p>
+          <p id="monthly-csv-status-note" class="dialog-note">아직 자동 내보내기 이력이 없습니다.</p>
+        </section>
+
+        <section class="settings-section">
+          <div class="settings-section-head">
+            <h3>5. 직원 스마트폰 자동 설정 링크 배포</h3>
           </div>
           <p class="dialog-note">
             클라우드 DB·GPS·카메라 설정을 담은 링크를 만들어 직원에게 공유하세요. 직원이 링크를 열기만 해도 설정이 자동 적용됩니다. (관리자 PIN은 포함되지 않습니다.)
@@ -464,7 +505,7 @@
 
         <section class="settings-section">
           <div class="settings-section-head">
-            <h3>5. 관리자 PIN 번호 변경</h3>
+            <h3>6. 관리자 PIN 번호 변경</h3>
           </div>
           <label for="new-admin-pin">새 관리자 PIN (4~8자리 숫자, 비워두면 기존 유지)</label>
           <input id="new-admin-pin" type="password" inputmode="numeric" maxlength="8" placeholder="현재 기본값: 1234">
@@ -549,6 +590,51 @@
         <div id="photo-dialog-content" class="photo-detail-grid"></div>
         <div class="dialog-actions">
           <button class="save-button" type="button" data-close-dialog="photo-dialog">닫기</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- 9. Supabase 일시정지 복구 및 다시 세팅 방법 다이얼로그 -->
+    <dialog id="recovery-guide-dialog" class="edit-dialog wide-dialog">
+      <div class="dialog-body">
+        <div class="dialog-heading">
+          <div><p class="eyebrow">SUPABASE RECOVERY</p><h2>클라우드 DB 일시정지 복구 · 다시 세팅 방법</h2></div>
+          <button class="dialog-close" type="button" data-close-dialog="recovery-guide-dialog" aria-label="닫기">×</button>
+        </div>
+        <p class="edit-employee">
+          Supabase 무료 플랜은 <strong>연속 7일 동안 DB 접속이 전혀 없으면</strong> 자동으로 일시정지(Paused)됩니다. 데이터가 바로 삭제되지는 않으며, 아래 순서대로 복구하거나 새로 세팅할 수 있습니다.
+        </p>
+
+        <div class="recovery-steps">
+          <div class="recovery-step-card">
+            <strong>1. 일시정지(Paused)된 기존 DB 30초 만에 복구하기 (데이터 유지)</strong>
+            <ol>
+              <li><a href="https://supabase.com/dashboard" target="_blank" rel="noopener noreferrer">supabase.com</a>에 로그인한 뒤 사용 중인 프로젝트를 선택합니다.</li>
+              <li>화면 상단 또는 중앙에 <strong>Paused</strong> 안내가 보이면 <strong><code>Restore project</code></strong> 버튼을 누릅니다.</li>
+              <li>약 1~2분 뒤 프로젝트 상태가 <strong>Active(초록색)</strong>로 바뀌면 이 앱으로 돌아옵니다.</li>
+              <li>상단 경고 배지의 <strong>[↻ 지금 접속 유지]</strong> 또는 관리자 화면 <strong>[↻ 동기화]</strong>를 누르면 기존 명단과 기록이 그대로 다시 연결됩니다.</li>
+            </ol>
+          </div>
+
+          <div class="recovery-step-card">
+            <strong>2. 90일 이상 지나 프로젝트가 만료되었을 때 새로 세팅하기</strong>
+            <ol>
+              <li>Supabase에서 <strong><code>New Project</code></strong>로 무료 프로젝트를 새로 만듭니다.</li>
+              <li>이 앱의 <strong>[근태 관리 → ⚙ 앱·클라우드 설정]</strong>에서 <strong>[📋 초기 테이블 생성 SQL 복사]</strong>를 누른 뒤 Supabase <code>SQL Editor</code>에 붙여넣고 <strong><code>Run</code></strong>을 실행합니다.</li>
+              <li>새 프로젝트의 <code>Project URL</code>과 <code>Publishable key(sb_publishable_...)</code>를 입력한 뒤 <strong>[⬆ 이 기기 직원 명단 클라우드로 올리기]</strong>를 누릅니다.</li>
+              <li>마지막으로 <strong>[🔗 직원 배포용 자동 설정 링크 복사]</strong>를 눌러 단톡방 등에 공유하면 직원 스마트폰에도 새 DB 주소가 적용됩니다.</li>
+            </ol>
+          </div>
+
+          <div class="recovery-step-card recovery-tip-card">
+            <strong>💡 일시정지를 미리 막는 팁</strong>
+            <p>연휴 등으로 6일 가까이 사용하지 않을 때 화면 상단에 <strong>노란 경고 배지</strong>가 뜹니다. 그때 아무나 앱을 열고 <strong>[↻ 지금 접속 유지]</strong>를 한 번 누르면 7일 카운트가 다시 초기화됩니다.</p>
+          </div>
+        </div>
+
+        <div class="dialog-actions">
+          <button id="recovery-open-settings-button" class="cancel-button" type="button">⚙ 앱·클라우드 설정 열기</button>
+          <button class="save-button" type="button" data-close-dialog="recovery-guide-dialog">확인</button>
         </div>
       </div>
     </dialog>
