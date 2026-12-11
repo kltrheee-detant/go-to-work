@@ -156,8 +156,6 @@
                   </div>
                 </div>
               </form>
-
-              <div id="toast" class="toast" role="status" aria-live="polite"></div>
             </section>
           </div>
         </section>
@@ -388,22 +386,24 @@
             <span id="cloud-status-pill" class="status-badge">미연결 (로컬 모드)</span>
           </div>
           <p class="dialog-note">
-            직원 각자 스마트폰에서 찍은 출퇴근 기록을 한곳에 모으려면 무료 <strong>Supabase</strong> 프로젝트의 URL과 Anon Key를 입력하세요.
+            직원 각자 스마트폰에서 찍은 출퇴근 기록과 명단을 한곳에 모으려면 무료 <strong>Supabase</strong> 프로젝트의 URL과 API Key를 입력하세요.
           </p>
           <label for="supabase-url">Supabase Project URL</label>
           <input id="supabase-url" type="url" placeholder="https://xxxxxxxxxxxx.supabase.co">
-          <label for="supabase-key">Supabase Anon Public Key</label>
-          <input id="supabase-key" type="password" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6...">
+          <label for="supabase-key">Supabase API Key (Publishable 또는 Anon Public)</label>
+          <input id="supabase-key" type="password" placeholder="sb_publishable_... 또는 eyJhbGci...">
           <div class="settings-btn-row">
             <button id="copy-sql-button" class="secondary-button" type="button">📋 초기 테이블 생성 SQL 복사</button>
             <button id="test-cloud-button" class="secondary-button" type="button">🔌 연결 테스트 및 동기화</button>
+            <button id="push-employees-cloud-button" class="secondary-button" type="button">⬆ 이 기기 직원 명단 클라우드로 올리기</button>
           </div>
+          <div id="cloud-test-result" class="cloud-test-result hidden" role="status" aria-live="polite"></div>
           <details class="sql-guide">
             <summary>클라우드 DB 3분 무료 개설 방법 보기</summary>
             <ol>
               <li><strong>supabase.com</strong> 에 무료 가입 후 <code>New Project</code>를 생성합니다.</li>
               <li>좌측 메뉴 <code>SQL Editor</code>를 열고 위 <strong>[초기 테이블 생성 SQL 복사]</strong> 버튼을 눌러 붙여넣은 뒤 <code>Run</code>을 누릅니다.</li>
-              <li>좌측 하단 <code>Project Settings → Data API</code>에서 <strong>Project URL</strong>과 <strong>anon public key</strong>를 복사해 위 칸에 붙여넣고 저장하면 끝납니다.</li>
+              <li>좌측 하단 <code>Project Settings → Data API</code>(또는 상단 <code>Connect</code>)에서 <strong>Project URL</strong>을, <code>Project Settings → API Keys</code>에서 <strong>Publishable key</strong>(<code>sb_publishable_...</code>) 또는 Legacy <strong>anon public key</strong>(<code>eyJ...</code>)를 복사해 위 칸에 붙여넣으세요. (<code>sb_secret_...</code> Secret 키는 브라우저에서 차단되므로 사용 금지)</li>
             </ol>
           </details>
         </section>
@@ -552,6 +552,8 @@
         </div>
       </div>
     </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
     <script src="app.js"></script>
   </body>

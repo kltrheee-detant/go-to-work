@@ -28,13 +28,16 @@ create table if not exists public.oneul_sync (
   updated_at timestamptz not null default now()
 );
 
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on table public.oneul_sync to anon, authenticated;
+
 alter table public.oneul_sync enable row level security;
 
 drop policy if exists "Allow anon read write" on public.oneul_sync;
 create policy "Allow anon read write"
   on public.oneul_sync
   for all
-  to anon
+  to anon, authenticated
   using (true)
   with check (true);`;
 
@@ -52,6 +55,7 @@ let employees = loadEmployees();
 let byId = new Map(employees.map((employee) => [employee.id, employee]));
 let records = loadRecords();
 let appliedSetupFromLink = false;
+let cloudSyncState = { status: "local", message: "", lastSyncedAt: null };
 let settings = loadSettings();
 let activeRecordKey = null;
 let adminUnlocked = false;
@@ -245,7 +249,10 @@ function loadSettings() {
   } catch {
     loaded = defaults;
   }
-  return applySetupFromUrlHash(loaded);
+  const resolved = applySetupFromUrlHash(loaded);
+  resolved.supabaseUrl = normalizeSupabaseUrl(resolved.supabaseUrl);
+  resolved.supabaseKey = String(resolved.supabaseKey || "").trim();
+  return resolved;
 }
 
 function saveSettings() {
@@ -334,10 +341,74 @@ function saveRecords(syncCloud = true) {
 }
 
 function isCloudConfigured() {
-  return Boolean(settings.supabaseUrl && settings.supabaseKey);
+  return Boolean(normalizeSupabaseUrl(settings.supabaseUrl) && String(settings.supabaseKey || "").trim());
 }
 
-function updateSyncStatusUI(syncState = null) {
+function normalizeSupabaseUrl(url) {
+  let trimmed = String(url || "").trim();
+  if (!trimmed) return "";
+  if (!/^https?:\/\//i.test(trimmed)) {
+    trimmed = `https://${trimmed}`;
+  }
+  return trimmed.replace(/\/rest\/v1.*$/i, "").replace(/\/+$/, "");
+}
+
+function isJwtLike(token) {
+  return /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(String(token || "").trim());
+}
+
+function buildSupabaseHeaders(extra = {}) {
+  const key = String(settings.supabaseKey || "").trim();
+  const headers = {
+    apikey: key,
+    ...extra,
+  };
+  if (isJwtLike(key)) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  return headers;
+}
+
+function describeSupabaseError(status = 0, bodyText = "", rawError = null) {
+  const key = String(settings.supabaseKey || "").trim();
+  if (key.startsWith("sb_secret_")) {
+    return "Secret 키(sb_secret_...)는 브라우저에서 차단됩니다. Supabase의 Publishable 키(sb_publishable_...) 또는 anon public 키를 입력해 주세요.";
+  }
+  if (status === 401) {
+    return "인증 실패(HTTP 401): Supabase API Key가 올바르지 않습니다. [Project Settings → API Keys]의 Publishable key(sb_publishable_...) 또는 anon public key를 확인해 주세요.";
+  }
+  if (status === 404 || /PGRST205|does not exist|Could not find the table/i.test(bodyText)) {
+    return "테이블 미생성(HTTP 404): Supabase SQL Editor에서 [📋 초기 테이블 생성 SQL 복사] 내용을 붙여넣고 Run을 먼저 실행해 주세요.";
+  }
+  if (status === 403 || /42501|row-level security|permission denied/i.test(bodyText)) {
+    return "권한 차단(HTTP 403): RLS 정책이 적용되지 않았습니다. [📋 초기 테이블 생성 SQL 복사] 전체를 SQL Editor에서 다시 Run 해 주세요.";
+  }
+  if (!status) {
+    return "서버 연결 실패: Supabase Project URL(https://xxxx.supabase.co)과 인터넷 연결을 확인해 주세요.";
+  }
+  const shortBody = String(bodyText || "").replace(/\s+/g, " ").trim().slice(0, 120);
+  return `클라우드 통신 오류(HTTP ${status}): ${shortBody || rawError?.message || "알 수 없는 오류"}`;
+}
+
+function isSampleOnlyEmployees(list) {
+  return Array.isArray(list) && list.length === 1 && list[0]?.id === "E001" && list[0]?.name === "샘플 직원";
+}
+
+function setCloudTestResult(message = "", isError = false) {
+  const box = $("#cloud-test-result");
+  if (!box) return;
+  if (!message) {
+    box.textContent = "";
+    box.classList.add("hidden");
+    box.classList.remove("is-error");
+    return;
+  }
+  box.textContent = message;
+  box.classList.toggle("is-error", Boolean(isError));
+  box.classList.remove("hidden");
+}
+
+function updateSyncStatusUI(overrideState = null) {
   const dot = $("#sync-dot");
   const label = $("#sync-label");
   const note = $("#storage-mode-note");
@@ -357,15 +428,52 @@ function updateSyncStatusUI(syncState = null) {
     return;
   }
 
+  const effectiveState = overrideState || cloudSyncState.status;
+  if (effectiveState === "syncing") {
+    dot.className = "live-dot cloud";
+    label.textContent = "동기화 중...";
+    if (pill) {
+      pill.textContent = "동기화 중...";
+      pill.className = "status-badge";
+    }
+    return;
+  }
+
+  if (effectiveState === "error") {
+    dot.className = "live-dot error";
+    label.textContent = "연동 오류";
+    if (pill) {
+      pill.textContent = "연결 오류";
+      pill.className = "status-badge error";
+    }
+    if (note) {
+      note.textContent = `연동 오류: ${cloudSyncState.message || "클라우드 연결 상태를 확인해 주세요."}`;
+    }
+    return;
+  }
+
+  if (effectiveState === "connected") {
+    dot.className = "live-dot cloud";
+    label.textContent = "클라우드 연동";
+    if (pill) {
+      pill.textContent = `클라우드 연결됨 (${employees.length}명)`;
+      pill.className = "status-badge present";
+    }
+    if (note) {
+      const syncedTimeText = cloudSyncState.lastSyncedAt ? formatTime(cloudSyncState.lastSyncedAt) : "방금";
+      note.textContent = `클라우드 DB(Supabase) 정상 연동 중 · 직원 ${employees.length}명 (최근 동기화 ${syncedTimeText}).`;
+    }
+    return;
+  }
+
   dot.className = "live-dot cloud";
-  label.textContent = syncState === "syncing" ? "동기화 중..." : "클라우드 연동";
+  label.textContent = "연결 확인 중";
   if (pill) {
-    pill.textContent = "클라우드 연결됨";
-    pill.className = "status-badge present";
+    pill.textContent = "연결 확인 중";
+    pill.className = "status-badge";
   }
   if (note) {
-    note.textContent =
-      "클라우드 DB(Supabase)와 실시간 동기화 중입니다. 전 직원이 각자 스마트폰에서 기록한 출퇴근 현황이 함께 집계됩니다.";
+    note.textContent = "클라우드 DB(Supabase) 연결을 확인하고 있습니다.";
   }
 }
 
@@ -476,20 +584,34 @@ function applyRemoteSettings(remote) {
 }
 
 async function fetchRemoteSyncRow() {
-  const baseUrl = settings.supabaseUrl.replace(/\/+$/, "");
+  const key = String(settings.supabaseKey || "").trim();
+  if (key.startsWith("sb_secret_")) {
+    const err = new Error("Secret key blocked in browser");
+    err.status = 401;
+    err.bodyText = "sb_secret_";
+    throw err;
+  }
+  const baseUrl = normalizeSupabaseUrl(settings.supabaseUrl);
   const response = await fetch(`${baseUrl}/rest/v1/oneul_sync?id=eq.main&select=data,updated_at`, {
-    headers: {
-      apikey: settings.supabaseKey,
-      Authorization: `Bearer ${settings.supabaseKey}`,
-    },
+    headers: buildSupabaseHeaders(),
   });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) {
+    const bodyText = await response.text().catch(() => "");
+    const err = new Error(`HTTP ${response.status}`);
+    err.status = response.status;
+    err.bodyText = bodyText;
+    throw err;
+  }
   const rows = await response.json();
   return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
 }
 
 async function pullCloudState(silent = true) {
-  if (!isCloudConfigured()) return false;
+  if (!isCloudConfigured()) {
+    cloudSyncState = { status: "local", message: "", lastSyncedAt: null };
+    updateSyncStatusUI();
+    return false;
+  }
   updateSyncStatusUI("syncing");
   try {
     const row = await fetchRemoteSyncRow();
@@ -499,27 +621,43 @@ async function pullCloudState(silent = true) {
         records = mergeRecordMaps(records, remote.records);
         saveRecords(false);
       }
+      let needPushLocalEmployees = false;
       if (Array.isArray(remote.employees) && remote.employees.length > 0) {
-        employees = remote.employees;
-        saveEmployees(false);
-        populateEmployeeSelect();
+        if (isSampleOnlyEmployees(remote.employees) && !isSampleOnlyEmployees(employees)) {
+          needPushLocalEmployees = true;
+        } else {
+          employees = remote.employees;
+          saveEmployees(false);
+          populateEmployeeSelect();
+        }
+      } else if (!isSampleOnlyEmployees(employees)) {
+        needPushLocalEmployees = true;
       }
       applyRemoteSettings(remote);
       updateEmployeeCard();
       updateSummary();
       renderTable();
+      if (needPushLocalEmployees) {
+        const pushed = await pushCloudState({ pushEmployees: true });
+        if (!pushed) return false;
+      }
     } else {
-      await pushCloudState({ pushEmployees: true, pushSettings: true });
+      const pushed = await pushCloudState({ pushEmployees: true, pushSettings: true });
+      if (!pushed) return false;
     }
-    updateSyncStatusUI();
-    if (!silent) showToast("클라우드 DB와 최신 데이터를 동기화했습니다.");
+    cloudSyncState = { status: "connected", message: "", lastSyncedAt: new Date().toISOString() };
+    updateSyncStatusUI("connected");
+    if (!silent) showToast(`클라우드 DB와 동기화했습니다. (직원 ${employees.length}명)`);
     return true;
   } catch (error) {
     console.error("클라우드 동기화 실패:", error);
-    updateSyncStatusUI();
-    if (!silent) {
-      showToast("클라우드 연결에 실패했습니다. URL/Key 및 SQL 테이블 생성을 확인해 주세요.", true);
+    const reason = describeSupabaseError(error?.status, error?.bodyText, error);
+    cloudSyncState = { status: "error", message: reason, lastSyncedAt: null };
+    updateSyncStatusUI("error");
+    if ($("#settings-dialog")?.open) {
+      setCloudTestResult(reason, true);
     }
+    if (!silent) showToast(reason, true);
     return false;
   }
 }
@@ -527,7 +665,7 @@ async function pullCloudState(silent = true) {
 function pushCloudState(options = {}) {
   if (!isCloudConfigured()) return Promise.resolve(false);
   const run = async () => {
-    const baseUrl = settings.supabaseUrl.replace(/\/+$/, "");
+    const baseUrl = normalizeSupabaseUrl(settings.supabaseUrl);
     const { pushEmployees = false, pushSettings = false } = options;
     const maxAttempts = 3;
 
@@ -541,7 +679,14 @@ function pushCloudState(options = {}) {
           saveRecords(false);
         }
 
-        const nextEmployees = pushEmployees
+        const shouldPushEmployees =
+          pushEmployees ||
+          (!isSampleOnlyEmployees(employees) &&
+            (!Array.isArray(remoteData?.employees) ||
+              remoteData.employees.length === 0 ||
+              isSampleOnlyEmployees(remoteData.employees)));
+
+        const nextEmployees = shouldPushEmployees
           ? employees
           : (Array.isArray(remoteData?.employees) && remoteData.employees.length > 0 ? remoteData.employees : employees);
 
@@ -576,24 +721,30 @@ function pushCloudState(options = {}) {
             `${baseUrl}/rest/v1/oneul_sync?id=eq.main&updated_at=eq.${encodeURIComponent(remoteRow.updated_at)}`,
             {
               method: "PATCH",
-              headers: {
-                apikey: settings.supabaseKey,
-                Authorization: `Bearer ${settings.supabaseKey}`,
+              headers: buildSupabaseHeaders({
                 "Content-Type": "application/json",
                 Prefer: "return=representation",
-              },
+              }),
               body: JSON.stringify({ data: nextData, updated_at: nextUpdatedAt }),
             }
           );
-          if (!patchRes.ok) throw new Error(`PATCH HTTP ${patchRes.status}`);
+          if (!patchRes.ok) {
+            const bodyText = await patchRes.text().catch(() => "");
+            const err = new Error(`PATCH HTTP ${patchRes.status}`);
+            err.status = patchRes.status;
+            err.bodyText = bodyText;
+            throw err;
+          }
           const updatedRows = await patchRes.json();
           if (Array.isArray(updatedRows) && updatedRows.length > 0) {
-            if (!pushEmployees && Array.isArray(remoteData?.employees) && remoteData.employees.length > 0) {
+            if (!shouldPushEmployees && Array.isArray(remoteData?.employees) && remoteData.employees.length > 0) {
               employees = remoteData.employees;
               saveEmployees(false);
               populateEmployeeSelect();
             }
             if (!pushSettings && remoteData) applyRemoteSettings(remoteData);
+            cloudSyncState = { status: "connected", message: "", lastSyncedAt: new Date().toISOString() };
+            updateSyncStatusUI("connected");
             updateEmployeeCard();
             updateSummary();
             renderTable();
@@ -605,18 +756,33 @@ function pushCloudState(options = {}) {
 
         const postRes = await fetch(`${baseUrl}/rest/v1/oneul_sync`, {
           method: "POST",
-          headers: {
-            apikey: settings.supabaseKey,
-            Authorization: `Bearer ${settings.supabaseKey}`,
+          headers: buildSupabaseHeaders({
             "Content-Type": "application/json",
             Prefer: "resolution=merge-duplicates",
-          },
+          }),
           body: JSON.stringify({ id: "main", data: nextData, updated_at: nextUpdatedAt }),
         });
-        return postRes.ok;
+        if (!postRes.ok) {
+          const bodyText = await postRes.text().catch(() => "");
+          const err = new Error(`POST HTTP ${postRes.status}`);
+          err.status = postRes.status;
+          err.bodyText = bodyText;
+          throw err;
+        }
+        cloudSyncState = { status: "connected", message: "", lastSyncedAt: new Date().toISOString() };
+        updateSyncStatusUI("connected");
+        return true;
       } catch (error) {
         console.error(`클라우드 병합 저장 실패 (시도 ${attempt}/${maxAttempts}):`, error);
-        if (attempt === maxAttempts) return false;
+        if (attempt === maxAttempts || error?.status) {
+          const reason = describeSupabaseError(error?.status, error?.bodyText, error);
+          cloudSyncState = { status: "error", message: reason, lastSyncedAt: null };
+          updateSyncStatusUI("error");
+          if ($("#settings-dialog")?.open) {
+            setCloudTestResult(reason, true);
+          }
+          return false;
+        }
       }
     }
     return false;
@@ -831,11 +997,12 @@ function updateSummary() {
 function showToast(message, isError = false) {
   const toast = $("#toast");
   toast.textContent = message;
-  toast.style.color = isError ? "#c34d46" : "";
+  toast.classList.toggle("is-error", Boolean(isError));
   window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     toast.textContent = "";
-  }, 4000);
+    toast.classList.remove("is-error");
+  }, 4500);
 }
 
 function calculateDistanceMeters(lat1, lng1, lat2, lng2) {
@@ -1841,6 +2008,11 @@ function initialize() {
     const previewInput = $("#share-link-preview");
     previewInput.value = "";
     previewInput.classList.add("hidden");
+    if (cloudSyncState.status === "error" && cloudSyncState.message) {
+      setCloudTestResult(cloudSyncState.message, true);
+    } else {
+      setCloudTestResult("");
+    }
     updateSyncStatusUI();
     $("#settings-dialog").showModal();
   });
@@ -1856,7 +2028,7 @@ function initialize() {
 
   $("#copy-share-link-button").addEventListener("click", async () => {
     const draftConfig = {
-      supabaseUrl: $("#supabase-url").value.trim(),
+      supabaseUrl: normalizeSupabaseUrl($("#supabase-url").value),
       supabaseKey: $("#supabase-key").value.trim(),
       gpsEnabled: $("#gps-enabled").checked,
       gpsLat: $("#gps-lat").value.trim(),
@@ -1879,12 +2051,50 @@ function initialize() {
   });
 
   $("#test-cloud-button").addEventListener("click", async () => {
-    settings.supabaseUrl = $("#supabase-url").value.trim();
+    settings.supabaseUrl = normalizeSupabaseUrl($("#supabase-url").value);
     settings.supabaseKey = $("#supabase-key").value.trim();
+    $("#supabase-url").value = settings.supabaseUrl;
     saveSettings();
-    const ok = await pullCloudState(false);
+    if (!isCloudConfigured()) {
+      const msg = "먼저 Supabase Project URL과 API Key를 입력해 주세요.";
+      setCloudTestResult(msg, true);
+      showToast(msg, true);
+      return;
+    }
+    setCloudTestResult("클라우드 DB 연결을 확인하는 중...", false);
+    const ok = await pullCloudState(true);
     if (ok) {
-      await pushCloudState();
+      const msg = `✓ 클라우드 연결 성공! 현재 동기화된 직원: ${employees.length}명`;
+      setCloudTestResult(msg, false);
+      showToast(msg);
+    } else {
+      const msg = cloudSyncState.message || "클라우드 연결에 실패했습니다.";
+      setCloudTestResult(msg, true);
+      showToast(msg, true);
+    }
+  });
+
+  $("#push-employees-cloud-button").addEventListener("click", async () => {
+    settings.supabaseUrl = normalizeSupabaseUrl($("#supabase-url").value);
+    settings.supabaseKey = $("#supabase-key").value.trim();
+    $("#supabase-url").value = settings.supabaseUrl;
+    saveSettings();
+    if (!isCloudConfigured()) {
+      const msg = "먼저 Supabase Project URL과 API Key를 입력해 주세요.";
+      setCloudTestResult(msg, true);
+      showToast(msg, true);
+      return;
+    }
+    setCloudTestResult("이 기기의 직원 명단을 클라우드로 올리는 중...", false);
+    const ok = await pushCloudState({ pushEmployees: true, pushSettings: true });
+    if (ok) {
+      const msg = `✓ 이 기기의 직원 ${employees.length}명과 설정을 클라우드에 올렸습니다! 이제 핸드폰에서 [↻ 동기화]를 눌러 주세요.`;
+      setCloudTestResult(msg, false);
+      showToast(msg);
+    } else {
+      const msg = cloudSyncState.message || "직원 명단을 클라우드로 올리지 못했습니다.";
+      setCloudTestResult(msg, true);
+      showToast(msg, true);
     }
   });
 
@@ -1908,7 +2118,7 @@ function initialize() {
 
   $("#settings-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    settings.supabaseUrl = $("#supabase-url").value.trim();
+    settings.supabaseUrl = normalizeSupabaseUrl($("#supabase-url").value);
     settings.supabaseKey = $("#supabase-key").value.trim();
     settings.gpsEnabled = $("#gps-enabled").checked;
     settings.gpsLat = $("#gps-lat").value.trim();
@@ -1927,10 +2137,23 @@ function initialize() {
 
     saveSettings();
     if (isCloudConfigured()) {
-      await pushCloudState({ pushSettings: true });
+      setCloudTestResult("설정 저장 및 클라우드 동기화 중...", false);
+      const pushed = await pushCloudState({ pushSettings: true });
+      if (!pushed) {
+        const msg = cloudSyncState.message || "클라우드 동기화에 실패했습니다.";
+        setCloudTestResult(msg, true);
+        showToast(msg, true);
+        return;
+      }
+      $("#settings-dialog").close();
+      showToast("앱 및 클라우드 설정이 저장되고 동기화되었습니다.");
+      return;
     }
+
+    cloudSyncState = { status: "local", message: "", lastSyncedAt: null };
+    updateSyncStatusUI();
     $("#settings-dialog").close();
-    showToast("앱 및 클라우드 설정이 저장되었습니다.");
+    showToast("앱 설정이 저장되었습니다.");
   });
 
   $("#refresh-sync-button").addEventListener("click", async () => {
