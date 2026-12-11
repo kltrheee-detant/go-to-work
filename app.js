@@ -46,6 +46,7 @@ const PHOTO_MODES = {
 };
 const PHOTO_MAX_WIDTH = 320;
 const PHOTO_JPEG_QUALITY = 0.55;
+const INITIAL_SETUP_HASH = (window.location.hash || "").startsWith("#setup=") ? window.location.hash : "";
 
 let employees = loadEmployees();
 let byId = new Map(employees.map((employee) => [employee.id, employee]));
@@ -55,12 +56,29 @@ let settings = loadSettings();
 let activeRecordKey = null;
 let adminUnlocked = false;
 let deferredInstallPrompt = null;
+let inappBannerDismissed = false;
 let toastTimer;
 let cloudPushChain = Promise.resolve();
 let activeCameraStream = null;
 let cameraFacingMode = "user";
 let cameraCapturedDataUrl = null;
 let cameraResolve = null;
+
+function isStandalonePwa() {
+  return Boolean(window.matchMedia?.("(display-mode: standalone)")?.matches || window.navigator.standalone === true);
+}
+
+function isKakaoTalk() {
+  return /KAKAOTALK/i.test(navigator.userAgent || "");
+}
+
+function isInAppBrowser() {
+  return /KAKAOTALK|NAVER|FBAN|FBAV|Instagram|Line|DaumApps|BAND/i.test(navigator.userAgent || "");
+}
+
+function isAndroid() {
+  return /Android/i.test(navigator.userAgent || "");
+}
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -97,6 +115,34 @@ function buildShareSetupUrl(config) {
   };
   const encoded = encodeBase64Url(JSON.stringify(payload));
   return `${window.location.origin}${window.location.pathname}#setup=${encoded}`;
+}
+
+function getExternalBrowserTargetUrl() {
+  if (INITIAL_SETUP_HASH) {
+    return `${window.location.origin}${window.location.pathname}${window.location.search}${INITIAL_SETUP_HASH}`;
+  }
+  if (isCloudConfigured() || (settings.gpsLat && settings.gpsLng)) {
+    return buildShareSetupUrl(settings);
+  }
+  return `${window.location.origin}${window.location.pathname}${window.location.search}`;
+}
+
+async function openInExternalBrowser() {
+  const targetUrl = getExternalBrowserTargetUrl();
+  if (isKakaoTalk()) {
+    window.location.href = `kakaotalk://web/openExternal?url=${encodeURIComponent(targetUrl)}`;
+    return;
+  }
+  if (isAndroid() && targetUrl.startsWith("https://")) {
+    window.location.href = `intent://${targetUrl.replace(/^https?:\/\//, "")}#Intent;scheme=https;package=com.android.chrome;end`;
+    return;
+  }
+  try {
+    await navigator.clipboard?.writeText(targetUrl);
+  } catch {
+    // clipboard unavailable
+  }
+  showToast("주소가 복사되었습니다. 크롬 또는 Safari 주소창에 붙여넣어 열어 주세요.");
 }
 
 function applySetupFromUrlHash(currentSettings) {
@@ -312,7 +358,7 @@ function updateSyncStatusUI(syncState = null) {
   }
 
   dot.className = "live-dot cloud";
-  label.textContent = syncState === "syncing" ? "동기화 중..." : "클라우드 연동됨";
+  label.textContent = syncState === "syncing" ? "동기화 중..." : "클라우드 연동";
   if (pill) {
     pill.textContent = "클라우드 연결됨";
     pill.className = "status-badge present";
@@ -651,7 +697,10 @@ function updateClock() {
     second: "2-digit",
     hour12: false,
   }).format(now);
-  $("#today-label").textContent = formatDate(localDateKey());
+  const todayFormatted = formatDate(localDateKey());
+  $("#today-label").textContent = todayFormatted;
+  const mobileDate = $("#mobile-date");
+  if (mobileDate) mobileDate.textContent = todayFormatted;
 }
 
 function selectedEmployee() {
@@ -1381,6 +1430,34 @@ function switchTab(view) {
   if (view === "admin") renderTable();
 }
 
+function updateInstallEnvironmentUI() {
+  const installBtn = $("#install-button");
+  const banner = $("#inapp-banner");
+  const bannerTitle = $("#inapp-banner-title");
+  const modalCard = $("#inapp-install-card");
+
+  if (isStandalonePwa()) {
+    if (installBtn) installBtn.classList.add("hidden");
+    if (banner) banner.classList.add("hidden");
+    if (modalCard) modalCard.classList.add("hidden");
+    return;
+  }
+
+  if (installBtn) installBtn.classList.remove("hidden");
+  if (isInAppBrowser()) {
+    if (bannerTitle) {
+      bannerTitle.textContent = isKakaoTalk()
+        ? "카카오톡 안에서는 홈 화면 추가가 안 됩니다."
+        : "앱 내 화면에서는 홈 화면 추가가 안 됩니다.";
+    }
+    if (banner) banner.classList.toggle("hidden", inappBannerDismissed);
+    if (modalCard) modalCard.classList.remove("hidden");
+  } else {
+    if (banner) banner.classList.add("hidden");
+    if (modalCard) modalCard.classList.add("hidden");
+  }
+}
+
 function registerServiceWorker() {
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch((err) => {
@@ -1390,6 +1467,12 @@ function registerServiceWorker() {
   window.addEventListener("beforeinstallprompt", (event) => {
     event.preventDefault();
     deferredInstallPrompt = event;
+    updateInstallEnvironmentUI();
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    updateInstallEnvironmentUI();
+    showToast("오늘근무 앱이 홈 화면에 설치되었습니다!");
   });
 }
 
@@ -1409,6 +1492,7 @@ function initialize() {
   updateSummary();
   renderTable();
   registerServiceWorker();
+  updateInstallEnvironmentUI();
 
   if (appliedSetupFromLink) {
     showToast("사업장 설정(클라우드·GPS·카메라)이 자동으로 적용되었습니다!");
@@ -1863,14 +1947,33 @@ function initialize() {
     }
   });
 
-  // 스마트폰 앱 설치 안내
+  // 스마트폰 앱 설치 및 외부 브라우저 전환
   $("#install-button").addEventListener("click", async () => {
     if (deferredInstallPrompt) {
       deferredInstallPrompt.prompt();
-      await deferredInstallPrompt.userChoice;
+      const choice = await deferredInstallPrompt.userChoice;
       deferredInstallPrompt = null;
+      if (choice?.outcome === "accepted") {
+        updateInstallEnvironmentUI();
+      }
     } else {
+      updateInstallEnvironmentUI();
       $("#install-guide-dialog").showModal();
+    }
+  });
+  $("#open-external-browser-button").addEventListener("click", openInExternalBrowser);
+  $("#modal-open-external-button").addEventListener("click", openInExternalBrowser);
+  $("#dismiss-inapp-banner").addEventListener("click", () => {
+    inappBannerDismissed = true;
+    $("#inapp-banner").classList.add("hidden");
+  });
+  $("#copy-app-url-button").addEventListener("click", async () => {
+    const targetUrl = getExternalBrowserTargetUrl();
+    try {
+      await navigator.clipboard.writeText(targetUrl);
+      showToast("앱 주소가 복사되었습니다. 크롬이나 Safari 주소창에 붙여넣어 열어 주세요.");
+    } catch {
+      window.prompt("아래 주소를 복사해 크롬이나 Safari에서 열어 주세요.", targetUrl);
     }
   });
 

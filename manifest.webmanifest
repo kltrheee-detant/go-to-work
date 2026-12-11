@@ -1,7 +1,8 @@
 {
+  "id": "./",
   "name": "오늘근무 — 출퇴근 관리",
   "short_name": "오늘근무",
-  "description": "압출실과 가공실 직원의 출퇴근을 기록하는 스마트폰 근태 관리 앱",
+  "description": "총무부, 압출실, 가공실 직원의 출퇴근을 기록하는 스마트폰 근태 관리 앱",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
@@ -11,10 +12,28 @@
   "lang": "ko",
   "icons": [
     {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
       "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ]
 }

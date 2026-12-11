@@ -1,11 +1,14 @@
-const CACHE_NAME = "oneul-attendance-pwa-v5";
+const CACHE_NAME = "oneul-attendance-pwa-v6";
 const ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
   "./manifest.webmanifest",
-  "./icon.svg"
+  "./icon.svg",
+  "./icon-192.png",
+  "./icon-512.png",
+  "./apple-touch-icon.png"
 ];
 
 self.addEventListener("install", (event) => {

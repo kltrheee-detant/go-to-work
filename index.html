@@ -4,6 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#4779ee">
+    <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="오늘근무">
@@ -11,7 +12,7 @@
     <title>오늘근무 — 출퇴근 관리</title>
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="icon" href="icon.svg" type="image/svg+xml">
-    <link rel="apple-touch-icon" href="icon.svg">
+    <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
     <link rel="stylesheet" href="styles.css">
   </head>
   <body>
@@ -29,24 +30,38 @@
             <span id="sync-dot" class="live-dot" aria-hidden="true"></span>
             <span id="sync-label">로컬 저장</span>
           </span>
-          <span class="topbar-divider"></span>
-          <span id="current-date" class="current-date"></span>
           <span class="topbar-divider hide-mobile"></span>
-          <span class="site-label hide-mobile">우리 사업장</span>
+          <span id="current-date" class="current-date hide-mobile"></span>
+          <span class="topbar-divider hide-tablet"></span>
+          <span class="site-label hide-tablet">우리 사업장</span>
         </div>
       </header>
+
+      <div id="inapp-banner" class="inapp-banner hidden" role="region" aria-label="외부 브라우저 안내">
+        <div class="inapp-banner-copy">
+          <strong id="inapp-banner-title">카카오톡 안에서는 홈 화면 추가가 안 됩니다.</strong>
+          <p>크롬 또는 기본 브라우저로 열면 바탕화면에 앱 아이콘을 바로 설치할 수 있어요.</p>
+        </div>
+        <div class="inapp-banner-actions">
+          <button id="open-external-browser-button" class="inapp-open-btn" type="button">🌐 브라우저로 열기</button>
+          <button id="dismiss-inapp-banner" class="inapp-close-btn" type="button" aria-label="안내 닫기">×</button>
+        </div>
+      </div>
 
       <main>
         <section class="welcome-row">
           <div>
             <p class="eyebrow">ATTENDANCE MANAGEMENT</p>
             <h1>오늘도 안전하게, <span>잘 오셨어요.</span></h1>
-            <p class="welcome-copy">스마트폰에서 본인 PIN으로 출퇴근을 기록하고 실시간 근무 현황을 확인하세요.</p>
+            <p class="welcome-copy">본인 PIN을 입력하고 출근·퇴근 버튼을 눌러 인증하세요.</p>
           </div>
           <div class="today-chip">
-            <span class="today-chip-icon" aria-hidden="true">◷</span>
-            <span>현재 시각</span>
-            <strong id="current-time">--:--:--</strong>
+            <span id="mobile-date" class="mobile-date"></span>
+            <span class="today-chip-time">
+              <span class="today-chip-icon" aria-hidden="true">◷</span>
+              <span class="today-chip-label">현재 시각</span>
+              <strong id="current-time">--:--:--</strong>
+            </span>
           </div>
         </section>
 
@@ -105,7 +120,7 @@
                     pattern="[0-9]{4}"
                     maxlength="4"
                     autocomplete="off"
-                    placeholder="숫자 4자리 입력 (초기값: 사번 뒷자리 예 0001)"
+                    placeholder="PIN 4자리 입력 (초기값: 사번 뒷자리)"
                     required
                   >
                 </div>
@@ -471,16 +486,23 @@
         </div>
         <p class="edit-employee">앱스토어 없이 스마트폰 바탕화면에 <strong>오늘근무</strong> 아이콘을 추가해 일반 앱처럼 전체 화면으로 사용할 수 있습니다.</p>
         <div class="install-steps">
-          <div class="install-step-card">
-            <strong>🤖 안드로이드 (Chrome / 삼성 인터넷)</strong>
-            <p>브라우저 우측 상단 메뉴(⋮) 또는 하단 메뉴를 누른 뒤 <strong>[앱 설치]</strong> 또는 <strong>[홈 화면에 추가]</strong>를 선택하세요.</p>
+          <div id="inapp-install-card" class="install-step-card inapp-install-card hidden">
+            <strong>💬 지금 카카오톡/앱 내 브라우저에서 열려 있어요</strong>
+            <p>카카오톡 등 앱 내 화면에서는 바탕화면 추가 메뉴가 숨겨져 있습니다. 아래 버튼으로 기본 브라우저를 먼저 열어 주세요.</p>
+            <button id="modal-open-external-button" class="inapp-open-btn modal-external-btn" type="button">🌐 크롬/기본 브라우저로 바로 열기</button>
+            <p class="install-fallback-note">자동 전환이 안 되면 우측 하단 메뉴(⋮) → <strong>[다른 브라우저로 열기]</strong>를 눌러 주세요.</p>
           </div>
           <div class="install-step-card">
-            <strong>🍎 아이폰 (Safari / Chrome)</strong>
-            <p>하단(또는 상단)의 <strong>공유 버튼(□↑)</strong>을 누른 뒤 메뉴에서 <strong>[홈 화면에 추가]</strong>를 선택하세요.</p>
+            <strong>🤖 안드로이드 (Chrome / 삼성 인터넷)</strong>
+            <p>브라우저 우측 상단(또는 하단) 메뉴(⋮)를 누른 뒤 <strong>[앱 설치]</strong> 또는 <strong>[홈 화면에 추가]</strong>를 선택하세요.</p>
+          </div>
+          <div class="install-step-card">
+            <strong>🍎 아이폰 (Safari)</strong>
+            <p>하단 <strong>공유 버튼(□↑)</strong>을 누른 뒤 메뉴에서 <strong>[홈 화면에 추가]</strong>를 선택하세요. (크롬 대신 Safari 권장)</p>
           </div>
         </div>
         <div class="dialog-actions">
+          <button id="copy-app-url-button" class="cancel-button" type="button">🔗 주소 복사</button>
           <button class="save-button" type="button" data-close-dialog="install-guide-dialog">확인</button>
         </div>
       </div>
