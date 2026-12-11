@@ -141,6 +141,11 @@
                   <span id="gps-status-text">사업장 위치 확인 대기 중</span>
                 </div>
 
+                <div id="camera-status-box" class="camera-status-box hidden">
+                  <span aria-hidden="true">📷</span>
+                  <span id="camera-status-text">출근 시 실시간 현장 사진 촬영이 필요합니다.</span>
+                </div>
+
                 <div class="clock-status">
                   <div class="clock-status-row">
                     <span class="status-label"><span class="status-dot"></span> 출근</span>
@@ -229,7 +234,7 @@
             <div class="table-wrap">
               <table>
                 <thead>
-                  <tr><th>직원</th><th>부서</th><th>근무조</th><th>출근</th><th>퇴근</th><th>상태</th><th>관리</th></tr>
+                  <tr><th>직원</th><th>부서</th><th>근무조</th><th>출근</th><th>퇴근</th><th>인증</th><th>상태</th><th>관리</th></tr>
                 </thead>
                 <tbody id="attendance-rows"></tbody>
               </table>
@@ -239,7 +244,7 @@
                 <p>선택한 날짜에 해당하는 근태 기록이 없습니다.</p>
               </div>
             </div>
-            <div class="table-footnote"><span aria-hidden="true">ⓘ</span> 정정 내역은 변경 사유와 함께 이력에 남으며, 클라우드 연결 시 즉시 동기화됩니다.</div>
+            <div class="table-footnote"><span aria-hidden="true">ⓘ</span> 출퇴근 시 확인된 GPS 거리와 현장 사진은 '인증' 열에서 확인할 수 있으며, 클라우드 연결 시 병합 동기화됩니다.</div>
           </section>
         </section>
       </main>
@@ -417,7 +422,33 @@
 
         <section class="settings-section">
           <div class="settings-section-head">
-            <h3>3. 관리자 PIN 번호 변경</h3>
+            <h3>3. 현장 실시간 카메라 촬영 (대리 출근 방지)</h3>
+          </div>
+          <p class="dialog-note">갤러리 사진 선택을 막고, 출퇴근 순간 스마트폰 카메라로 현장을 실시간 촬영해 관리자 화면에 기록합니다.</p>
+          <label for="photo-mode">사진 촬영 적용 범위</label>
+          <select id="photo-mode">
+            <option value="checkin">출근 시에만 실시간 촬영 (권장)</option>
+            <option value="both">출근·퇴근 모두 실시간 촬영</option>
+            <option value="off">사진 촬영 사용 안 함</option>
+          </select>
+        </section>
+
+        <section class="settings-section">
+          <div class="settings-section-head">
+            <h3>4. 직원 스마트폰 자동 설정 링크 배포</h3>
+          </div>
+          <p class="dialog-note">
+            클라우드 DB·GPS·카메라 설정을 담은 링크를 만들어 직원에게 공유하세요. 직원이 링크를 열기만 해도 설정이 자동 적용됩니다. (관리자 PIN은 포함되지 않습니다.)
+          </p>
+          <div class="settings-btn-row">
+            <button id="copy-share-link-button" class="secondary-button" type="button">🔗 직원 배포용 자동 설정 링크 복사</button>
+          </div>
+          <input id="share-link-preview" class="share-link-preview hidden" type="text" readonly aria-label="직원 배포용 자동 설정 링크">
+        </section>
+
+        <section class="settings-section">
+          <div class="settings-section-head">
+            <h3>5. 관리자 PIN 번호 변경</h3>
           </div>
           <label for="new-admin-pin">새 관리자 PIN (4~8자리 숫자, 비워두면 기존 유지)</label>
           <input id="new-admin-pin" type="password" inputmode="numeric" maxlength="8" placeholder="현재 기본값: 1234">
@@ -450,6 +481,51 @@
         </div>
         <div class="dialog-actions">
           <button class="save-button" type="button" data-close-dialog="install-guide-dialog">확인</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- 7. 실시간 현장 카메라 촬영 다이얼로그 -->
+    <dialog id="camera-dialog" class="edit-dialog">
+      <div class="dialog-body">
+        <div class="dialog-heading">
+          <div><p class="eyebrow">LIVE PHOTO CHECK</p><h2 id="camera-dialog-title">실시간 현장 촬영</h2></div>
+          <button id="camera-close-button" class="dialog-close" type="button" aria-label="닫기">×</button>
+        </div>
+        <p id="camera-meta-label" class="edit-employee">본인 확인을 위해 현장에서 사진을 촬영해 주세요. (갤러리 사진 선택 불가)</p>
+        <div class="camera-stage">
+          <video id="camera-video" class="camera-video" autoplay playsinline muted></video>
+          <img id="camera-preview" class="camera-preview hidden" alt="촬영된 출퇴근 사진 미리보기">
+          <canvas id="camera-canvas" class="hidden"></canvas>
+          <div id="camera-overlay-badge" class="camera-overlay-badge hidden"></div>
+          <div id="camera-error-box" class="camera-error-box hidden">
+            <span aria-hidden="true">⚠️</span>
+            <p id="camera-error-text"></p>
+            <button id="camera-retry-button" class="secondary-button" type="button">🔄 카메라 다시 연결</button>
+          </div>
+        </div>
+        <div id="camera-live-actions" class="dialog-actions camera-actions">
+          <button id="camera-switch-button" class="cancel-button" type="button">🔄 전/후면 전환</button>
+          <button id="camera-capture-button" class="save-button" type="button">📷 촬영하기</button>
+        </div>
+        <div id="camera-preview-actions" class="dialog-actions camera-actions hidden">
+          <button id="camera-retake-button" class="cancel-button" type="button">↩ 다시 찍기</button>
+          <button id="camera-confirm-button" class="save-button" type="button">✓ 이 사진으로 기록 완료</button>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- 8. 관리자 인증 사진·GPS 상세 보기 다이얼로그 -->
+    <dialog id="photo-dialog" class="edit-dialog">
+      <div class="dialog-body">
+        <div class="dialog-heading">
+          <div><p class="eyebrow">VERIFICATION DETAIL</p><h2>출퇴근 인증 상세</h2></div>
+          <button class="dialog-close" type="button" data-close-dialog="photo-dialog" aria-label="닫기">×</button>
+        </div>
+        <p id="photo-dialog-employee" class="edit-employee"></p>
+        <div id="photo-dialog-content" class="photo-detail-grid"></div>
+        <div class="dialog-actions">
+          <button class="save-button" type="button" data-close-dialog="photo-dialog">닫기</button>
         </div>
       </div>
     </dialog>

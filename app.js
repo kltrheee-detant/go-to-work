@@ -49,14 +49,93 @@ create policy "Allow anon read write"
   with check (true);`;
 
 const $ = (selector) => document.querySelector(selector);
+const PHOTO_MODES = {
+  checkin: "출근 시 실시간 촬영",
+  both: "출근·퇴근 모두 실시간 촬영",
+  off: "사용 안 함",
+};
+const PHOTO_MAX_WIDTH = 320;
+const PHOTO_JPEG_QUALITY = 0.55;
+
 let employees = loadEmployees();
 let byId = new Map(employees.map((employee) => [employee.id, employee]));
 let records = loadRecords();
+let appliedSetupFromLink = false;
 let settings = loadSettings();
 let activeRecordKey = null;
 let adminUnlocked = false;
 let deferredInstallPrompt = null;
 let toastTimer;
+let cloudPushChain = Promise.resolve();
+let activeCameraStream = null;
+let cameraFacingMode = "user";
+let cameraCapturedDataUrl = null;
+let cameraResolve = null;
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function encodeBase64Url(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+function decodeBase64Url(encoded) {
+  const padded = encoded.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (encoded.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
+
+function buildShareSetupUrl(config) {
+  const payload = {
+    u: String(config.supabaseUrl || "").trim(),
+    k: String(config.supabaseKey || "").trim(),
+    g: Boolean(config.gpsEnabled),
+    la: String(config.gpsLat || "").trim(),
+    ln: String(config.gpsLng || "").trim(),
+    r: Number(config.gpsRadius) || 300,
+    p: ["checkin", "both", "off"].includes(config.photoMode) ? config.photoMode : "checkin",
+  };
+  const encoded = encodeBase64Url(JSON.stringify(payload));
+  return `${window.location.origin}${window.location.pathname}#setup=${encoded}`;
+}
+
+function applySetupFromUrlHash(currentSettings) {
+  try {
+    const hash = window.location.hash || "";
+    if (!hash.startsWith("#setup=")) return currentSettings;
+    const raw = hash.slice("#setup=".length);
+    if (!raw) return currentSettings;
+    const parsed = JSON.parse(decodeBase64Url(raw));
+    if (!parsed || typeof parsed !== "object") return currentSettings;
+    const next = {
+      ...currentSettings,
+      supabaseUrl: typeof parsed.u === "string" ? parsed.u.trim() : currentSettings.supabaseUrl,
+      supabaseKey: typeof parsed.k === "string" ? parsed.k.trim() : currentSettings.supabaseKey,
+      gpsEnabled: typeof parsed.g === "boolean" ? parsed.g : currentSettings.gpsEnabled,
+      gpsLat: parsed.la !== undefined ? String(parsed.la).trim() : currentSettings.gpsLat,
+      gpsLng: parsed.ln !== undefined ? String(parsed.ln).trim() : currentSettings.gpsLng,
+      gpsRadius: Number(parsed.r) > 0 ? Number(parsed.r) : currentSettings.gpsRadius,
+      photoMode: ["checkin", "both", "off"].includes(parsed.p) ? parsed.p : currentSettings.photoMode,
+    };
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    appliedSetupFromLink = true;
+    return next;
+  } catch (error) {
+    console.warn("자동 설정 링크 해석 실패:", error);
+    return currentSettings;
+  }
+}
 
 function defaultPinForId(id) {
   const digits = String(id).replace(/\D/g, "");
@@ -101,7 +180,7 @@ function saveEmployees(syncCloud = true) {
   try {
     localStorage.setItem(EMPLOYEES_KEY, JSON.stringify(employees));
     byId = new Map(employees.map((employee) => [employee.id, employee]));
-    if (syncCloud) pushCloudState();
+    if (syncCloud) pushCloudState({ pushEmployees: true });
     return true;
   } catch (error) {
     console.error("직원 목록 저장 실패:", error);
@@ -117,18 +196,21 @@ function loadSettings() {
     gpsLat: "",
     gpsLng: "",
     gpsRadius: 300,
+    photoMode: "checkin",
     adminPin: "1234",
   };
+  let loaded = defaults;
   try {
     const saved = localStorage.getItem(SETTINGS_KEY);
-    if (!saved) return defaults;
-    const loaded = { ...defaults, ...JSON.parse(saved) };
-    if (!loaded.gpsLat || !loaded.gpsLng) loaded.gpsEnabled = true;
-    if (!loaded.gpsRadius || loaded.gpsRadius === 200) loaded.gpsRadius = 300;
-    return loaded;
+    if (saved) {
+      loaded = { ...defaults, ...JSON.parse(saved) };
+      if (!loaded.gpsRadius || loaded.gpsRadius === 200) loaded.gpsRadius = 300;
+      if (!["checkin", "both", "off"].includes(loaded.photoMode)) loaded.photoMode = "checkin";
+    }
   } catch {
-    return defaults;
+    loaded = defaults;
   }
+  return applySetupFromUrlHash(loaded);
 }
 
 function saveSettings() {
@@ -136,6 +218,7 @@ function saveSettings() {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
     updateSyncStatusUI();
     updateGpsStatusUI();
+    updateCameraStatusUI();
     return true;
   } catch (error) {
     console.error("설정 저장 실패:", error);
@@ -175,12 +258,40 @@ function loadRecords() {
   }
 }
 
+function pruneOldPhotos(maxAgeDays) {
+  const cutoff = Date.now() - maxAgeDays * 86400000;
+  let pruned = false;
+  for (const rec of Object.values(records)) {
+    const refTime = rec?.checkIn ? new Date(rec.checkIn).getTime() : 0;
+    if (refTime && refTime < cutoff) {
+      if (rec.checkInPhoto) {
+        delete rec.checkInPhoto;
+        pruned = true;
+      }
+      if (rec.checkOutPhoto) {
+        delete rec.checkOutPhoto;
+        pruned = true;
+      }
+    }
+  }
+  return pruned;
+}
+
 function saveRecords(syncCloud = true) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
     if (syncCloud) pushCloudState();
     return true;
   } catch (error) {
+    if (pruneOldPhotos(30) || pruneOldPhotos(7)) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+        if (syncCloud) pushCloudState();
+        return true;
+      } catch (retryError) {
+        console.error("오래된 사진 정리 후에도 저장 실패:", retryError);
+      }
+    }
     console.error("출퇴근 기록을 저장하지 못했습니다.", error);
     showToast("저장에 실패했습니다. 브라우저 저장 공간을 확인해 주세요.", true);
     return false;
@@ -223,23 +334,134 @@ function updateSyncStatusUI(syncState = null) {
   }
 }
 
+function mergeHistory(localHistory, remoteHistory) {
+  const seen = new Set();
+  const combined = [];
+  for (const item of [...(Array.isArray(remoteHistory) ? remoteHistory : []), ...(Array.isArray(localHistory) ? localHistory : [])]) {
+    if (!item || typeof item !== "object") continue;
+    const dedupeKey = `${item.at || ""}|${item.reason || ""}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    combined.push(item);
+  }
+  combined.sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
+  return combined;
+}
+
+function mergeSingleRecord(localRec, remoteRec) {
+  if (!localRec) return { ...remoteRec };
+  if (!remoteRec) return { ...localRec };
+
+  const localEdited = localRec.editedAt ? Date.parse(localRec.editedAt) || 0 : 0;
+  const remoteEdited = remoteRec.editedAt ? Date.parse(remoteRec.editedAt) || 0 : 0;
+  const mergedHistory = mergeHistory(localRec.history, remoteRec.history);
+  const latestUpdated =
+    String(localRec.updatedAt || "") >= String(remoteRec.updatedAt || "")
+      ? (localRec.updatedAt || new Date().toISOString())
+      : (remoteRec.updatedAt || new Date().toISOString());
+
+  if (localEdited > 0 || remoteEdited > 0) {
+    const primary = localEdited >= remoteEdited ? localRec : remoteRec;
+    const secondary = localEdited >= remoteEdited ? remoteRec : localRec;
+    return {
+      ...secondary,
+      ...primary,
+      checkInGps: primary.checkIn ? (primary.checkInGps || secondary.checkInGps || null) : null,
+      checkOutGps: primary.checkOut ? (primary.checkOutGps || secondary.checkOutGps || null) : null,
+      checkInPhoto: primary.checkIn ? (primary.checkInPhoto || secondary.checkInPhoto || null) : null,
+      checkOutPhoto: primary.checkOut ? (primary.checkOutPhoto || secondary.checkOutPhoto || null) : null,
+      history: mergedHistory,
+      editedAt: primary.editedAt || secondary.editedAt || null,
+      updatedAt: latestUpdated,
+    };
+  }
+
+  let checkIn = localRec.checkIn || remoteRec.checkIn || null;
+  let checkInGps = localRec.checkInGps || remoteRec.checkInGps || null;
+  let checkInPhoto = localRec.checkInPhoto || remoteRec.checkInPhoto || null;
+  if (localRec.checkIn && remoteRec.checkIn) {
+    const preferLocal = Date.parse(localRec.checkIn) <= Date.parse(remoteRec.checkIn);
+    checkIn = preferLocal ? localRec.checkIn : remoteRec.checkIn;
+    checkInGps = preferLocal ? (localRec.checkInGps || remoteRec.checkInGps || null) : (remoteRec.checkInGps || localRec.checkInGps || null);
+    checkInPhoto = preferLocal ? (localRec.checkInPhoto || remoteRec.checkInPhoto || null) : (remoteRec.checkInPhoto || localRec.checkInPhoto || null);
+  }
+
+  let checkOut = localRec.checkOut || remoteRec.checkOut || null;
+  let checkOutGps = localRec.checkOutGps || remoteRec.checkOutGps || null;
+  let checkOutPhoto = localRec.checkOutPhoto || remoteRec.checkOutPhoto || null;
+  if (localRec.checkOut && remoteRec.checkOut) {
+    const preferLocal = Date.parse(localRec.checkOut) >= Date.parse(remoteRec.checkOut);
+    checkOut = preferLocal ? localRec.checkOut : remoteRec.checkOut;
+    checkOutGps = preferLocal ? (localRec.checkOutGps || remoteRec.checkOutGps || null) : (remoteRec.checkOutGps || localRec.checkOutGps || null);
+    checkOutPhoto = preferLocal ? (localRec.checkOutPhoto || remoteRec.checkOutPhoto || null) : (remoteRec.checkOutPhoto || localRec.checkOutPhoto || null);
+  }
+
+  return {
+    ...remoteRec,
+    ...localRec,
+    checkIn,
+    checkOut,
+    checkInGps,
+    checkOutGps,
+    checkInPhoto,
+    checkOutPhoto,
+    history: mergedHistory,
+    updatedAt: latestUpdated,
+  };
+}
+
+function mergeRecordMaps(localMap, remoteMap) {
+  const merged = {};
+  const allKeys = new Set([
+    ...Object.keys(remoteMap || {}),
+    ...Object.keys(localMap || {}),
+  ]);
+  for (const key of allKeys) {
+    merged[key] = mergeSingleRecord(localMap?.[key], remoteMap?.[key]);
+  }
+  return merged;
+}
+
+function applyRemoteSettings(remote) {
+  let changed = false;
+  if (remote.gps && typeof remote.gps === "object") {
+    settings.gpsEnabled = Boolean(remote.gps.gpsEnabled);
+    settings.gpsLat = remote.gps.gpsLat ?? settings.gpsLat;
+    settings.gpsLng = remote.gps.gpsLng ?? settings.gpsLng;
+    settings.gpsRadius = remote.gps.gpsRadius ?? settings.gpsRadius;
+    changed = true;
+  }
+  if (remote.camera && typeof remote.camera === "object") {
+    if (["checkin", "both", "off"].includes(remote.camera.photoMode)) {
+      settings.photoMode = remote.camera.photoMode;
+      changed = true;
+    }
+  }
+  if (changed) saveSettings();
+}
+
+async function fetchRemoteSyncRow() {
+  const baseUrl = settings.supabaseUrl.replace(/\/+$/, "");
+  const response = await fetch(`${baseUrl}/rest/v1/oneul_sync?id=eq.main&select=data,updated_at`, {
+    headers: {
+      apikey: settings.supabaseKey,
+      Authorization: `Bearer ${settings.supabaseKey}`,
+    },
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const rows = await response.json();
+  return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+}
+
 async function pullCloudState(silent = true) {
   if (!isCloudConfigured()) return false;
   updateSyncStatusUI("syncing");
-  const baseUrl = settings.supabaseUrl.replace(/\/+$/, "");
   try {
-    const response = await fetch(`${baseUrl}/rest/v1/oneul_sync?id=eq.main&select=data`, {
-      headers: {
-        apikey: settings.supabaseKey,
-        Authorization: `Bearer ${settings.supabaseKey}`,
-      },
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const rows = await response.json();
-    if (Array.isArray(rows) && rows.length > 0 && rows[0].data) {
-      const remote = rows[0].data;
+    const row = await fetchRemoteSyncRow();
+    if (row && row.data) {
+      const remote = row.data;
       if (remote.records && typeof remote.records === "object") {
-        records = { ...records, ...remote.records };
+        records = mergeRecordMaps(records, remote.records);
         saveRecords(false);
       }
       if (Array.isArray(remote.employees) && remote.employees.length > 0) {
@@ -247,18 +469,12 @@ async function pullCloudState(silent = true) {
         saveEmployees(false);
         populateEmployeeSelect();
       }
-      if (remote.gps && typeof remote.gps === "object") {
-        settings.gpsEnabled = Boolean(remote.gps.gpsEnabled);
-        settings.gpsLat = remote.gps.gpsLat ?? settings.gpsLat;
-        settings.gpsLng = remote.gps.gpsLng ?? settings.gpsLng;
-        settings.gpsRadius = remote.gps.gpsRadius ?? settings.gpsRadius;
-        saveSettings();
-      }
+      applyRemoteSettings(remote);
       updateEmployeeCard();
       updateSummary();
       renderTable();
     } else {
-      await pushCloudState();
+      await pushCloudState({ pushEmployees: true, pushSettings: true });
     }
     updateSyncStatusUI();
     if (!silent) showToast("클라우드 DB와 최신 데이터를 동기화했습니다.");
@@ -273,39 +489,106 @@ async function pullCloudState(silent = true) {
   }
 }
 
-async function pushCloudState() {
-  if (!isCloudConfigured()) return false;
-  const baseUrl = settings.supabaseUrl.replace(/\/+$/, "");
-  const payload = {
-    id: "main",
-    data: {
-      records,
-      employees,
-      gps: {
-        gpsEnabled: settings.gpsEnabled,
-        gpsLat: settings.gpsLat,
-        gpsLng: settings.gpsLng,
-        gpsRadius: settings.gpsRadius,
-      },
-    },
-    updated_at: new Date().toISOString(),
-  };
-  try {
-    const response = await fetch(`${baseUrl}/rest/v1/oneul_sync`, {
-      method: "POST",
-      headers: {
-        apikey: settings.supabaseKey,
-        Authorization: `Bearer ${settings.supabaseKey}`,
-        "Content-Type": "application/json",
-        Prefer: "resolution=merge-duplicates",
-      },
-      body: JSON.stringify(payload),
-    });
-    return response.ok;
-  } catch (error) {
-    console.error("클라우드 저장 실패:", error);
+function pushCloudState(options = {}) {
+  if (!isCloudConfigured()) return Promise.resolve(false);
+  const run = async () => {
+    const baseUrl = settings.supabaseUrl.replace(/\/+$/, "");
+    const { pushEmployees = false, pushSettings = false } = options;
+    const maxAttempts = 3;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const remoteRow = await fetchRemoteSyncRow();
+        const remoteData = remoteRow?.data && typeof remoteRow.data === "object" ? remoteRow.data : null;
+
+        if (remoteData?.records && typeof remoteData.records === "object") {
+          records = mergeRecordMaps(records, remoteData.records);
+          saveRecords(false);
+        }
+
+        const nextEmployees = pushEmployees
+          ? employees
+          : (Array.isArray(remoteData?.employees) && remoteData.employees.length > 0 ? remoteData.employees : employees);
+
+        const nextGps = pushSettings
+          ? {
+              gpsEnabled: settings.gpsEnabled,
+              gpsLat: settings.gpsLat,
+              gpsLng: settings.gpsLng,
+              gpsRadius: settings.gpsRadius,
+            }
+          : (remoteData?.gps || {
+              gpsEnabled: settings.gpsEnabled,
+              gpsLat: settings.gpsLat,
+              gpsLng: settings.gpsLng,
+              gpsRadius: settings.gpsRadius,
+            });
+
+        const nextCamera = pushSettings
+          ? { photoMode: settings.photoMode }
+          : (remoteData?.camera || { photoMode: settings.photoMode });
+
+        const nextData = {
+          records,
+          employees: nextEmployees,
+          gps: nextGps,
+          camera: nextCamera,
+        };
+        const nextUpdatedAt = new Date().toISOString();
+
+        if (remoteRow && remoteRow.updated_at) {
+          const patchRes = await fetch(
+            `${baseUrl}/rest/v1/oneul_sync?id=eq.main&updated_at=eq.${encodeURIComponent(remoteRow.updated_at)}`,
+            {
+              method: "PATCH",
+              headers: {
+                apikey: settings.supabaseKey,
+                Authorization: `Bearer ${settings.supabaseKey}`,
+                "Content-Type": "application/json",
+                Prefer: "return=representation",
+              },
+              body: JSON.stringify({ data: nextData, updated_at: nextUpdatedAt }),
+            }
+          );
+          if (!patchRes.ok) throw new Error(`PATCH HTTP ${patchRes.status}`);
+          const updatedRows = await patchRes.json();
+          if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+            if (!pushEmployees && Array.isArray(remoteData?.employees) && remoteData.employees.length > 0) {
+              employees = remoteData.employees;
+              saveEmployees(false);
+              populateEmployeeSelect();
+            }
+            if (!pushSettings && remoteData) applyRemoteSettings(remoteData);
+            updateEmployeeCard();
+            updateSummary();
+            renderTable();
+            return true;
+          }
+          // Concurrent write detected between GET and PATCH; retry with fresh merge
+          continue;
+        }
+
+        const postRes = await fetch(`${baseUrl}/rest/v1/oneul_sync`, {
+          method: "POST",
+          headers: {
+            apikey: settings.supabaseKey,
+            Authorization: `Bearer ${settings.supabaseKey}`,
+            "Content-Type": "application/json",
+            Prefer: "resolution=merge-duplicates",
+          },
+          body: JSON.stringify({ id: "main", data: nextData, updated_at: nextUpdatedAt }),
+        });
+        return postRes.ok;
+      } catch (error) {
+        console.error(`클라우드 병합 저장 실패 (시도 ${attempt}/${maxAttempts}):`, error);
+        if (attempt === maxAttempts) return false;
+      }
+    }
     return false;
-  }
+  };
+
+  cloudPushChain = cloudPushChain.then(run, run);
+  return cloudPushChain;
 }
 
 function formatTime(value, baseDate = null) {
@@ -507,18 +790,43 @@ function calculateDistanceMeters(lat1, lng1, lat2, lng2) {
 function updateGpsStatusUI() {
   const box = $("#gps-status-box");
   const text = $("#gps-status-text");
-  if (!settings.gpsEnabled || !settings.gpsLat || !settings.gpsLng) {
+  if (!settings.gpsEnabled) {
     box.classList.add("hidden");
     return;
   }
   box.classList.remove("hidden");
+  if (!settings.gpsLat || !settings.gpsLng) {
+    text.textContent = "사업장 GPS 좌표가 아직 설정되지 않았습니다. (관리자 설정 필요)";
+    return;
+  }
   text.textContent = `사업장 반경 ${settings.gpsRadius || 300}m 이내 위치 인증이 활성화되어 있습니다.`;
+}
+
+function updateCameraStatusUI() {
+  const box = $("#camera-status-box");
+  const text = $("#camera-status-text");
+  if (!box || !text) return;
+  if (settings.photoMode === "off") {
+    box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  text.textContent =
+    settings.photoMode === "both"
+      ? "출근·퇴근 시 실시간 현장 카메라 촬영이 필요합니다. (갤러리 선택 불가)"
+      : "출근 시 실시간 현장 카메라 촬영이 필요합니다. (갤러리 선택 불가)";
+}
+
+function isPhotoRequiredForAction(isCheckingOut) {
+  if (settings.photoMode === "both") return true;
+  if (settings.photoMode === "checkin") return !isCheckingOut;
+  return false;
 }
 
 function verifyGpsLocation() {
   return new Promise((resolve) => {
     if (!settings.gpsEnabled) {
-      resolve({ ok: false, message: "관리자가 사업장 GPS 반경 제한을 켜야 출퇴근을 기록할 수 있습니다." });
+      resolve({ ok: true, skipped: true, gps: null });
       return;
     }
     if (!settings.gpsLat || !settings.gpsLng) {
@@ -544,9 +852,15 @@ function verifyGpsLocation() {
           )
         );
         const radius = Number(settings.gpsRadius) || 300;
+        const gpsInfo = {
+          distance: dist,
+          lat: Number(position.coords.latitude.toFixed(6)),
+          lng: Number(position.coords.longitude.toFixed(6)),
+          accuracy: Math.round(position.coords.accuracy || 0),
+        };
         if (dist <= radius) {
           $("#gps-status-text").textContent = `사업장 위치 확인 완료 (거리 약 ${dist}m)`;
-          resolve({ ok: true, distance: dist });
+          resolve({ ok: true, distance: dist, gps: gpsInfo });
         } else {
           $("#gps-status-text").textContent = `사업장 반경 밖입니다 (현재 거리 약 ${dist}m / 허용 ${radius}m)`;
           resolve({
@@ -565,6 +879,216 @@ function verifyGpsLocation() {
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
     );
   });
+}
+
+function stopCameraStream() {
+  if (activeCameraStream) {
+    activeCameraStream.getTracks().forEach((track) => track.stop());
+    activeCameraStream = null;
+  }
+  const video = $("#camera-video");
+  if (video) video.srcObject = null;
+}
+
+function setCameraViewState(mode, errorMessage = "") {
+  const video = $("#camera-video");
+  const preview = $("#camera-preview");
+  const errorBox = $("#camera-error-box");
+  const liveActions = $("#camera-live-actions");
+  const previewActions = $("#camera-preview-actions");
+  const captureBtn = $("#camera-capture-button");
+
+  video.classList.toggle("hidden", mode !== "live");
+  preview.classList.toggle("hidden", mode !== "preview");
+  errorBox.classList.toggle("hidden", mode !== "error");
+  liveActions.classList.toggle("hidden", mode === "preview");
+  previewActions.classList.toggle("hidden", mode !== "preview");
+  if (captureBtn) captureBtn.disabled = mode !== "live";
+  if (mode === "error") {
+    $("#camera-error-text").textContent = errorMessage;
+  }
+}
+
+async function startCameraPreview() {
+  stopCameraStream();
+  cameraCapturedDataUrl = null;
+  setCameraViewState("live");
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    setCameraViewState(
+      "error",
+      "이 브라우저에서는 실시간 카메라를 열 수 없습니다. HTTPS 주소에서 접속했는지 확인해 주세요."
+    );
+    return false;
+  }
+
+  try {
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: cameraFacingMode },
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
+        audio: false,
+      });
+    } catch {
+      stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    }
+    activeCameraStream = stream;
+    const video = $("#camera-video");
+    video.srcObject = stream;
+    video.classList.toggle("mirrored", cameraFacingMode === "user");
+    await video.play();
+    setCameraViewState("live");
+    return true;
+  } catch (error) {
+    const isPermission = error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError";
+    setCameraViewState(
+      "error",
+      isPermission
+        ? "카메라 권한이 거부되었습니다. 브라우저 주소창 또는 스마트폰 설정에서 카메라 권한을 허용한 뒤 다시 시도해 주세요."
+        : "카메라를 실행하지 못했습니다. 다른 앱이 카메라를 사용 중이 아닌지 확인해 주세요."
+    );
+    return false;
+  }
+}
+
+function captureCameraFrame() {
+  const video = $("#camera-video");
+  const canvas = $("#camera-canvas");
+  const preview = $("#camera-preview");
+  if (!video || !video.videoWidth || !video.videoHeight) {
+    showToast("카메라 화면이 준비될 때까지 잠시 기다려 주세요.", true);
+    return;
+  }
+  const scale = Math.min(1, PHOTO_MAX_WIDTH / video.videoWidth);
+  canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+  canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  cameraCapturedDataUrl = canvas.toDataURL("image/jpeg", PHOTO_JPEG_QUALITY);
+  preview.src = cameraCapturedDataUrl;
+  stopCameraStream();
+  setCameraViewState("preview");
+}
+
+function finishCameraDialog(result) {
+  stopCameraStream();
+  const dialog = $("#camera-dialog");
+  if (dialog?.open) dialog.close();
+  const resolver = cameraResolve;
+  cameraResolve = null;
+  cameraCapturedDataUrl = null;
+  if (resolver) resolver(result);
+}
+
+function openCameraCapture({ employeeName, isCheckingOut, distance }) {
+  return new Promise((resolve) => {
+    cameraResolve = resolve;
+    cameraCapturedDataUrl = null;
+    const actionLabel = isCheckingOut ? "퇴근" : "출근";
+    $("#camera-dialog-title").textContent = `${actionLabel} 현장 사진 촬영`;
+    $("#camera-meta-label").textContent = `${employeeName} 님의 ${actionLabel} 본인 확인을 위해 현장에서 실시간 촬영해 주세요. (갤러리 사진 선택 불가)`;
+    $("#camera-confirm-button").textContent = `✓ 이 사진으로 ${actionLabel} 완료`;
+
+    const badge = $("#camera-overlay-badge");
+    const distText = typeof distance === "number" ? ` · 사업장 거리 약 ${distance}m` : "";
+    badge.textContent = `${employeeName} · ${actionLabel}${distText}`;
+    badge.classList.remove("hidden");
+
+    $("#camera-dialog").showModal();
+    startCameraPreview();
+  });
+}
+
+function formatGpsSummary(record) {
+  const parts = [];
+  if (typeof record?.checkInGps?.distance === "number") {
+    parts.push(`출 ${record.checkInGps.distance}m`);
+  }
+  if (typeof record?.checkOutGps?.distance === "number") {
+    parts.push(`퇴 ${record.checkOutGps.distance}m`);
+  }
+  return parts;
+}
+
+function renderVerificationCell(key, record) {
+  if (!record || (!record.checkIn && !record.checkOut)) {
+    return `<span class="gps-pill gps-pill-muted">-</span>`;
+  }
+  const gpsParts = formatGpsSummary(record);
+  const firstPhoto = record.checkInPhoto || record.checkOutPhoto;
+  const photoCount = (record.checkInPhoto ? 1 : 0) + (record.checkOutPhoto ? 1 : 0);
+  const chunks = [];
+
+  if (gpsParts.length > 0) {
+    chunks.push(`<span class="gps-pill" title="사업장 기준 GPS 거리">📍 ${escapeHtml(gpsParts.join(" · "))}</span>`);
+  }
+  if (firstPhoto) {
+    chunks.push(
+      `<button class="photo-thumb-btn" type="button" data-view-photo="${escapeHtml(key)}" title="현장 촬영 사진 크게 보기">` +
+        `<img class="photo-thumb-mini" src="${firstPhoto}" alt="현장 사진">` +
+        `<span>사진${photoCount > 1 ? `(${photoCount})` : ""}</span>` +
+      `</button>`
+    );
+  }
+  if (chunks.length === 0) {
+    return `<span class="gps-pill gps-pill-muted">미기록</span>`;
+  }
+  return `<div class="verify-cell">${chunks.join("")}</div>`;
+}
+
+function openPhotoViewer(key) {
+  const record = records[key];
+  const [date, employeeId, shift] = key.split("|");
+  const employee = byId.get(record?.employeeId || employeeId);
+  if (!employee || !record) {
+    showToast("인증 기록을 찾을 수 없습니다.", true);
+    return;
+  }
+  const recordShift = record.shift || shift;
+  $("#photo-dialog-employee").textContent = `${employee.name} · ${employee.department} · ${SHIFTS[recordShift]?.label || "주간"} · ${formatDate(date)}`;
+
+  const cards = [];
+  if (record.checkIn || record.checkInPhoto || record.checkInGps) {
+    const distMeta = typeof record.checkInGps?.distance === "number"
+      ? `📍 사업장으로부터 약 ${record.checkInGps.distance}m`
+      : "GPS 거리 미기록";
+    cards.push(`
+      <article class="photo-detail-card">
+        <div class="photo-detail-head">
+          <span>출근 인증 · ${escapeHtml(formatTime(record.checkIn, date))}</span>
+          <span class="photo-detail-meta">${escapeHtml(distMeta)}</span>
+        </div>
+        ${record.checkInPhoto
+          ? `<img class="photo-detail-img" src="${record.checkInPhoto}" alt="${escapeHtml(employee.name)} 출근 현장 사진">`
+          : `<div class="photo-detail-empty">출근 시 촬영된 사진이 없습니다.</div>`}
+      </article>
+    `);
+  }
+  if (record.checkOut || record.checkOutPhoto || record.checkOutGps) {
+    const distMeta = typeof record.checkOutGps?.distance === "number"
+      ? `📍 사업장으로부터 약 ${record.checkOutGps.distance}m`
+      : "GPS 거리 미기록";
+    cards.push(`
+      <article class="photo-detail-card">
+        <div class="photo-detail-head">
+          <span>퇴근 인증 · ${escapeHtml(formatTime(record.checkOut, date))}</span>
+          <span class="photo-detail-meta">${escapeHtml(distMeta)}</span>
+        </div>
+        ${record.checkOutPhoto
+          ? `<img class="photo-detail-img" src="${record.checkOutPhoto}" alt="${escapeHtml(employee.name)} 퇴근 현장 사진">`
+          : `<div class="photo-detail-empty">퇴근 시 촬영된 사진이 없습니다.</div>`}
+      </article>
+    `);
+  }
+
+  $("#photo-dialog-content").innerHTML = cards.length
+    ? cards.join("")
+    : `<div class="photo-detail-empty">저장된 사진 또는 GPS 기록이 없습니다.</div>`;
+  $("#photo-dialog").showModal();
 }
 
 function renderTable() {
@@ -596,13 +1120,14 @@ function renderTable() {
             ? ["근무 중", "present"]
             : ["미출근", ""];
       return `<tr>
-      <td>${employee.name}</td>
-      <td>${employee.department}</td>
-      <td>${SHIFTS[shift]?.label || shift}</td>
-      <td>${formatTime(record?.checkIn, date)}</td>
-      <td>${formatTime(record?.checkOut, date)}</td>
+      <td>${escapeHtml(employee.name)}</td>
+      <td>${escapeHtml(employee.department)}</td>
+      <td>${escapeHtml(SHIFTS[shift]?.label || shift)}</td>
+      <td>${escapeHtml(formatTime(record?.checkIn, date))}</td>
+      <td>${escapeHtml(formatTime(record?.checkOut, date))}</td>
+      <td>${renderVerificationCell(key, record)}</td>
       <td><span class="status-badge ${state[1]}">${state[0]}</span></td>
-      <td><button class="edit-button" type="button" data-edit="${key}">정정</button></td>
+      <td><button class="edit-button" type="button" data-edit="${escapeHtml(key)}">정정</button></td>
     </tr>`;
     })
     .join("");
@@ -632,7 +1157,7 @@ function openEditor(key) {
     historyList.innerHTML = record.history
       .slice(-3)
       .reverse()
-      .map((item) => `<li>[${formatTime(item.at)}] 사유: ${item.reason}</li>`)
+      .map((item) => `<li>[${escapeHtml(formatTime(item.at))}] 사유: ${escapeHtml(item.reason)}</li>`)
       .join("");
   } else {
     historyBox.classList.add("hidden");
@@ -675,7 +1200,12 @@ function saveEdit(event) {
     history: [],
   };
   const isNewRecord = !records[activeRecordKey];
-  const oldValues = { checkIn: record.checkIn || null, checkOut: record.checkOut || null };
+  const oldValues = {
+    checkIn: record.checkIn || null,
+    checkOut: record.checkOut || null,
+    editedAt: record.editedAt || null,
+    updatedAt: record.updatedAt || null,
+  };
   const checkInValue = $("#edit-check-in").value;
   const checkOutValue = $("#edit-check-out").value;
   const checkIn = checkInValue ? new Date(checkInValue).toISOString() : null;
@@ -693,13 +1223,16 @@ function saveEdit(event) {
   }
   $("#edit-check-in").setCustomValidity("");
 
+  const nowIso = new Date().toISOString();
   record.checkIn = checkIn;
   record.checkOut = checkOut;
+  record.editedAt = nowIso;
+  record.updatedAt = nowIso;
   record.history = Array.isArray(record.history) ? record.history : [];
   record.history.push({
-    at: new Date().toISOString(),
+    at: nowIso,
     reason,
-    before: oldValues,
+    before: { checkIn: oldValues.checkIn, checkOut: oldValues.checkOut },
     after: { checkIn, checkOut },
   });
   records[activeRecordKey] = record;
@@ -709,6 +1242,8 @@ function saveEdit(event) {
     } else {
       record.checkIn = oldValues.checkIn;
       record.checkOut = oldValues.checkOut;
+      record.editedAt = oldValues.editedAt;
+      record.updatedAt = oldValues.updatedAt;
       record.history.pop();
     }
     return;
@@ -740,7 +1275,7 @@ function exportCsv() {
       : [{ employee, shift: employee.shift, record: null }];
   });
   const csvRows = [
-    ["날짜", "직원번호", "이름", "부서", "근무조", "출근", "퇴근", "상태"],
+    ["날짜", "직원번호", "이름", "부서", "근무조", "출근", "퇴근", "출근거리(m)", "퇴근거리(m)", "사진인증", "상태"],
     ...rows.map(({ employee, shift, record }) => {
       const status =
         record?.checkIn && record?.checkOut
@@ -748,6 +1283,14 @@ function exportCsv() {
           : record?.checkIn
             ? "근무 중"
             : "미출근";
+      const photoNote =
+        record?.checkInPhoto && record?.checkOutPhoto
+          ? "출근·퇴근"
+          : record?.checkInPhoto
+            ? "출근"
+            : record?.checkOutPhoto
+              ? "퇴근"
+              : "-";
       return [
         date,
         employee.id,
@@ -756,6 +1299,9 @@ function exportCsv() {
         SHIFTS[shift]?.label || shift,
         formatTime(record?.checkIn, date),
         formatTime(record?.checkOut, date),
+        typeof record?.checkInGps?.distance === "number" ? record.checkInGps.distance : "-",
+        typeof record?.checkOutGps?.distance === "number" ? record.checkOutGps.distance : "-",
+        photoNote,
         status,
       ];
     }),
@@ -845,10 +1391,15 @@ function initialize() {
   window.setInterval(updateClock, 1000);
   updateSyncStatusUI();
   updateGpsStatusUI();
+  updateCameraStatusUI();
   updateEmployeeCard();
   updateSummary();
   renderTable();
   registerServiceWorker();
+
+  if (appliedSetupFromLink) {
+    showToast("사업장 설정(클라우드·GPS·카메라)이 자동으로 적용되었습니다!");
+  }
 
   if (isCloudConfigured()) {
     pullCloudState(true);
@@ -909,27 +1460,57 @@ function initialize() {
       return;
     }
 
-    const gpsCheck = await verifyGpsLocation();
+    const shift = $("#shift-select").value;
+    const { key, record: existing, date: targetDate } = resolveActiveRecord(employee.id, shift);
+    if (existing?.checkOut) return;
+    const isCheckingOut = Boolean(existing?.checkIn);
+
+    const clockButton = $("#clock-button");
+    clockButton.disabled = true;
+    let gpsCheck;
+    try {
+      gpsCheck = await verifyGpsLocation();
+    } finally {
+      updateEmployeeCard();
+    }
     if (!gpsCheck.ok) {
       showToast(gpsCheck.message, true);
       return;
     }
 
-    const shift = $("#shift-select").value;
-    const { key, record: existing, date: targetDate } = resolveActiveRecord(employee.id, shift);
-    if (existing?.checkOut) return;
+    let capturedPhoto = null;
+    if (isPhotoRequiredForAction(isCheckingOut)) {
+      const photoResult = await openCameraCapture({
+        employeeName: employee.name,
+        isCheckingOut,
+        distance: gpsCheck.distance,
+      });
+      if (!photoResult.ok) {
+        showToast("현장 사진 촬영이 취소되어 기록되지 않았습니다.", true);
+        return;
+      }
+      capturedPhoto = photoResult.photoDataUrl;
+    }
 
-    const isCheckingOut = Boolean(existing?.checkIn);
+    const nowIso = new Date().toISOString();
     if (isCheckingOut) {
-      existing.checkOut = new Date().toISOString();
+      existing.checkOut = nowIso;
+      if (gpsCheck.gps) existing.checkOutGps = gpsCheck.gps;
+      if (capturedPhoto) existing.checkOutPhoto = capturedPhoto;
+      existing.updatedAt = nowIso;
     } else {
       records[key] = {
         date: targetDate,
         employeeId: employee.id,
         shift,
-        checkIn: new Date().toISOString(),
+        checkIn: nowIso,
         checkOut: null,
+        checkInGps: gpsCheck.gps || null,
+        checkOutGps: null,
+        checkInPhoto: capturedPhoto || null,
+        checkOutPhoto: null,
         history: [],
+        updatedAt: nowIso,
       };
     }
 
@@ -938,11 +1519,35 @@ function initialize() {
     updateEmployeeCard();
     updateSummary();
     renderTable();
+    const distNote = typeof gpsCheck.distance === "number" ? ` (위치 약 ${gpsCheck.distance}m)` : "";
     showToast(
       isCheckingOut
-        ? `${employee.name} 님 퇴근이 기록되었습니다. 오늘도 수고하셨습니다!`
-        : `${employee.name} 님 출근이 기록되었습니다. 안전하게 근무하세요!`
+        ? `${employee.name} 님 퇴근이 기록되었습니다.${distNote}`
+        : `${employee.name} 님 출근이 기록되었습니다.${distNote}`
     );
+  });
+
+  // 실시간 카메라 다이얼로그 제어
+  $("#camera-switch-button").addEventListener("click", () => {
+    cameraFacingMode = cameraFacingMode === "user" ? "environment" : "user";
+    startCameraPreview();
+  });
+  $("#camera-capture-button").addEventListener("click", captureCameraFrame);
+  $("#camera-retake-button").addEventListener("click", startCameraPreview);
+  $("#camera-retry-button").addEventListener("click", startCameraPreview);
+  $("#camera-confirm-button").addEventListener("click", () => {
+    if (!cameraCapturedDataUrl) {
+      showToast("먼저 사진을 촬영해 주세요.", true);
+      return;
+    }
+    finishCameraDialog({ ok: true, photoDataUrl: cameraCapturedDataUrl });
+  });
+  $("#camera-close-button").addEventListener("click", () => {
+    finishCameraDialog({ ok: false, canceled: true });
+  });
+  $("#camera-dialog").addEventListener("cancel", (event) => {
+    event.preventDefault();
+    finishCameraDialog({ ok: false, canceled: true });
   });
 
   // 내 PIN 변경
@@ -1109,7 +1714,7 @@ function initialize() {
     renderTable();
   });
 
-  // 앱·클라우드·GPS 설정
+  // 앱·클라우드·GPS·카메라 설정
   $("#settings-button").addEventListener("click", () => {
     $("#supabase-url").value = settings.supabaseUrl || "";
     $("#supabase-key").value = settings.supabaseKey || "";
@@ -1117,7 +1722,11 @@ function initialize() {
     $("#gps-lat").value = settings.gpsLat || "";
     $("#gps-lng").value = settings.gpsLng || "";
     $("#gps-radius").value = settings.gpsRadius || 300;
+    $("#photo-mode").value = settings.photoMode || "checkin";
     $("#new-admin-pin").value = "";
+    const previewInput = $("#share-link-preview");
+    previewInput.value = "";
+    previewInput.classList.add("hidden");
     updateSyncStatusUI();
     $("#settings-dialog").showModal();
   });
@@ -1128,6 +1737,30 @@ function initialize() {
       showToast("초기 테이블 생성 SQL이 복사되었습니다. Supabase SQL Editor에 붙여넣어 실행하세요.");
     } catch {
       alert(SUPABASE_SETUP_SQL);
+    }
+  });
+
+  $("#copy-share-link-button").addEventListener("click", async () => {
+    const draftConfig = {
+      supabaseUrl: $("#supabase-url").value.trim(),
+      supabaseKey: $("#supabase-key").value.trim(),
+      gpsEnabled: $("#gps-enabled").checked,
+      gpsLat: $("#gps-lat").value.trim(),
+      gpsLng: $("#gps-lng").value.trim(),
+      gpsRadius: Number($("#gps-radius").value) || 300,
+      photoMode: $("#photo-mode").value || "checkin",
+    };
+    const shareUrl = buildShareSetupUrl(draftConfig);
+    const previewInput = $("#share-link-preview");
+    previewInput.value = shareUrl;
+    previewInput.classList.remove("hidden");
+    previewInput.focus();
+    previewInput.select();
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast("직원 배포용 자동 설정 링크가 복사되었습니다. 단톡방에 공유해 주세요!");
+    } catch {
+      showToast("아래 표시된 링크를 복사해 직원에게 공유해 주세요.");
     }
   });
 
@@ -1167,6 +1800,7 @@ function initialize() {
     settings.gpsLat = $("#gps-lat").value.trim();
     settings.gpsLng = $("#gps-lng").value.trim();
     settings.gpsRadius = Number($("#gps-radius").value) || 300;
+    settings.photoMode = $("#photo-mode").value || "checkin";
 
     const newAdminPin = $("#new-admin-pin").value.trim();
     if (newAdminPin) {
@@ -1179,7 +1813,7 @@ function initialize() {
 
     saveSettings();
     if (isCloudConfigured()) {
-      await pushCloudState();
+      await pushCloudState({ pushSettings: true });
     }
     $("#settings-dialog").close();
     showToast("앱 및 클라우드 설정이 저장되었습니다.");
@@ -1214,6 +1848,11 @@ function initialize() {
   $("#filter-department").addEventListener("change", renderTable);
   $("#export-button").addEventListener("click", exportCsv);
   $("#attendance-rows").addEventListener("click", (event) => {
+    const photoBtn = event.target.closest("[data-view-photo]");
+    if (photoBtn) {
+      openPhotoViewer(photoBtn.dataset.viewPhoto);
+      return;
+    }
     const button = event.target.closest("[data-edit]");
     if (button) openEditor(button.dataset.edit);
   });
