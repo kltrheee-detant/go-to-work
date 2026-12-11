@@ -117,20 +117,62 @@ h1 span { color: var(--blue); }
   border: 1px solid #e4ece8; border-radius: 7px; background: #f6fbf8; color: #377c5a; font-size: 10px;
 }
 
-.clock-status { display: grid; gap: 11px; margin: 15px 0; padding: 13px 14px; border: 1px solid #edf0f4; border-radius: 8px; background: #fafbfd; }
-.clock-status-row { display: flex; justify-content: space-between; align-items: center; }
-.status-label { display: flex; align-items: center; gap: 7px; color: #768296; font-size: 10px; }
-.status-dot { width: 7px; height: 7px; border-radius: 50%; background: #4ab982; }
-.status-dot-muted { background: #c3cad4; }
-.clock-status-row strong { color: #8b95a5; font-size: 11px; font-variant-numeric: tabular-nums; }
-.clock-status-row strong.recorded { color: #334159; }
-.clock-button { display: flex; justify-content: center; align-items: center; gap: 9px; width: 100%; min-height: 45px; border: 0; border-radius: 8px; background: var(--blue); color: #fff; font-size: 13px; font-weight: 600; box-shadow: 0 4px 10px #4779ee2a; transition: background .15s, transform .15s; }
-.clock-button:hover { background: #376be2; transform: translateY(-1px); }
-.clock-button:disabled { cursor: not-allowed; background: #b6c4df; box-shadow: none; transform: none; }
-.clock-button span:first-child { font-size: 17px; }
-.button-hint { margin: 9px 0 0; color: #9aa3b0; text-align: center; font-size: 10px; }
-.toast { min-height: 0; margin-top: 0; color: #228452; text-align: center; font-size: 11px; font-weight: 600; }
-.toast:not(:empty) { min-height: 16px; margin-top: 9px; }
+.employee-stage { max-width: 520px; margin: 0 auto; }
+.clock-panel-hero { padding: 24px 24px 20px; }
+.shift-row { margin-top: 2px; }
+.admin-status-panel { margin-bottom: 16px; }
+.verify-hints { margin-top: 12px; }
+
+.big-clock-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 18px 0 8px;
+}
+.big-clock-btn {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px;
+  min-height: 152px; padding: 20px 14px; border: 2px solid transparent; border-radius: 16px;
+  text-align: center; transition: transform .15s ease, box-shadow .15s ease, background .15s ease, opacity .15s ease;
+}
+.big-clock-btn:active:not(:disabled) { transform: scale(0.98); }
+.big-clock-icon {
+  width: 48px; height: 48px; display: grid; place-items: center; border-radius: 14px;
+  font-size: 24px; font-weight: 700; background: rgba(255, 255, 255, 0.22);
+}
+.big-clock-title { font-size: 20px; font-weight: 800; letter-spacing: -0.5px; line-height: 1.2; }
+.big-clock-time { font-size: 12px; font-weight: 600; opacity: 0.92; font-variant-numeric: tabular-nums; }
+
+.btn-checkin {
+  background: linear-gradient(145deg, #4f82f6, #3567e0); color: #fff;
+  box-shadow: 0 10px 22px rgba(59, 110, 232, 0.26);
+}
+.btn-checkin:hover:not(:disabled) {
+  background: linear-gradient(145deg, #4477ee, #2c5cd6); transform: translateY(-2px);
+}
+.btn-checkout {
+  background: linear-gradient(145deg, #f58b3c, #e26a1f); color: #fff;
+  box-shadow: 0 10px 22px rgba(232, 114, 38, 0.24);
+}
+.btn-checkout:hover:not(:disabled) {
+  background: linear-gradient(145deg, #eb7f30, #d45e16); transform: translateY(-2px);
+}
+
+.big-clock-btn:disabled {
+  cursor: not-allowed; background: #f2f5f9; border-color: #e4e9f0; color: #96a1b2;
+  box-shadow: none; transform: none;
+}
+.big-clock-btn:disabled .big-clock-icon { background: #e6ebf2; color: #8c97a8; }
+
+.big-clock-btn.btn-checkin.recorded {
+  background: #eaf8f0; border-color: #bfe8d0; color: #1f7d4e; box-shadow: none;
+}
+.big-clock-btn.btn-checkin.recorded .big-clock-icon { background: #d2f1df; color: #1f7d4e; }
+
+.big-clock-btn.btn-checkout.recorded {
+  background: #edf3ff; border-color: #c8dafb; color: #365eb8; box-shadow: none;
+}
+.big-clock-btn.btn-checkout.recorded .big-clock-icon { background: #dbe7ff; color: #365eb8; }
+
+.button-hint { margin: 8px 0 0; color: #9aa3b0; text-align: center; font-size: 11px; }
+.toast { min-height: 0; margin-top: 0; color: #228452; text-align: center; font-size: 12px; font-weight: 600; }
+.toast:not(:empty) { min-height: 18px; margin-top: 12px; }
 
 .status-heading-actions { display: flex; align-items: center; gap: 6px; }
 .icon-pill-button { padding: 5px 8px; border: 1px solid #e4e9f0; border-radius: 5px; background: #fff; color: #5b6980; font-size: 9px; font-weight: 600; }

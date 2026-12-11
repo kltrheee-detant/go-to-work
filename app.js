@@ -662,12 +662,14 @@ function updateEmployeeCard() {
   const employee = selectedEmployee();
   const isExtrusion = employee?.department === "압출실";
   const shiftSelect = $("#shift-select");
+  const shiftRow = $("#shift-row");
   if (!isExtrusion) {
     shiftSelect.value = "day";
   } else if (!["day", "night", "fridayNight"].includes(shiftSelect.value)) {
     shiftSelect.value = ["night", "fridayNight"].includes(employee.shift) ? employee.shift : "day";
   }
   shiftSelect.disabled = !isExtrusion;
+  if (shiftRow) shiftRow.classList.toggle("hidden", !isExtrusion);
   const shift = isExtrusion ? shiftSelect.value : "day";
   $("#employee-department").textContent = employee ? employee.department : "부서를 선택해 주세요";
   $("#employee-shift").textContent = isExtrusion
@@ -687,31 +689,53 @@ function updateEmployeeCard() {
     overnightBanner.classList.add("hidden");
   }
 
-  $("#check-in-value").textContent = formatTime(record?.checkIn, date);
-  $("#check-out-value").textContent = formatTime(record?.checkOut, date);
-  $("#check-in-value").classList.toggle("recorded", Boolean(record?.checkIn));
-  $("#check-out-value").classList.toggle("recorded", Boolean(record?.checkOut));
+  const checkInBtn = $("#check-in-button");
+  const checkOutBtn = $("#check-out-button");
+  const hasDeptIssue = !employee || employee.department === "부서 미정";
+  const hasCheckedIn = Boolean(record?.checkIn);
+  const hasCheckedOut = Boolean(record?.checkOut);
 
-  const button = $("#clock-button");
-  button.disabled = !employee || employee.department === "부서 미정" || Boolean(record?.checkOut);
-  if (employee?.department === "부서 미정") {
-    $("#clock-button-icon").textContent = "!";
-    $("#clock-button-label").textContent = "부서 지정 필요";
-    $("#clock-hint").textContent = "관리자가 직원 관리에서 부서를 지정한 뒤 기록할 수 있습니다.";
+  checkInBtn.classList.toggle("recorded", hasCheckedIn);
+  checkOutBtn.classList.toggle("recorded", hasCheckedOut);
+  checkInBtn.disabled = hasDeptIssue || hasCheckedIn;
+  checkOutBtn.disabled = hasDeptIssue || !hasCheckedIn || hasCheckedOut;
+
+  if (hasDeptIssue) {
+    $("#check-in-btn-icon").textContent = "!";
+    $("#check-in-btn-title").textContent = "출근하기";
+    $("#check-in-value").textContent = "부서 지정 필요";
+    $("#check-out-btn-icon").textContent = "↙";
+    $("#check-out-btn-title").textContent = "퇴근하기";
+    $("#check-out-value").textContent = "부서 지정 필요";
+    $("#clock-hint").textContent = "관리자가 직원 관리에서 부서를 지정한 뒤 출퇴근을 기록할 수 있습니다.";
     return;
   }
-  if (record?.checkOut) {
-    $("#clock-button-icon").textContent = "✓";
-    $("#clock-button-label").textContent = "오늘 근무 완료";
-    $("#clock-hint").textContent = "오늘의 출퇴근 기록이 모두 완료되었습니다.";
-  } else if (record?.checkIn) {
-    $("#clock-button-icon").textContent = "↙";
-    $("#clock-button-label").textContent = isOvernight ? "전일 근무 퇴근하기" : "퇴근하기";
-    $("#clock-hint").textContent = "본인 PIN 4자리를 입력하고 퇴근 버튼을 눌러 근무를 마무리하세요.";
+
+  if (hasCheckedIn) {
+    $("#check-in-btn-icon").textContent = "✓";
+    $("#check-in-btn-title").textContent = "출근 완료";
+    $("#check-in-value").textContent = `${formatTime(record.checkIn, date)} 기록됨`;
   } else {
-    $("#clock-button-icon").textContent = "↗";
-    $("#clock-button-label").textContent = "출근하기";
-    $("#clock-hint").textContent = "본인 PIN 4자리를 입력하고 버튼을 눌러 오늘의 출근을 기록하세요.";
+    $("#check-in-btn-icon").textContent = "↗";
+    $("#check-in-btn-title").textContent = "출근하기";
+    $("#check-in-value").textContent = "터치하여 출근 인증";
+  }
+
+  if (hasCheckedOut) {
+    $("#check-out-btn-icon").textContent = "✓";
+    $("#check-out-btn-title").textContent = "퇴근 완료";
+    $("#check-out-value").textContent = `${formatTime(record.checkOut, date)} 기록됨`;
+    $("#clock-hint").textContent = "오늘의 출퇴근 인증이 모두 완료되었습니다. 수고하셨습니다!";
+  } else if (hasCheckedIn) {
+    $("#check-out-btn-icon").textContent = "↙";
+    $("#check-out-btn-title").textContent = isOvernight ? "전일 퇴근하기" : "퇴근하기";
+    $("#check-out-value").textContent = "터치하여 퇴근 인증";
+    $("#clock-hint").textContent = "퇴근 시 PIN 4자리를 입력하고 오른쪽 [퇴근하기] 버튼을 누르세요.";
+  } else {
+    $("#check-out-btn-icon").textContent = "↙";
+    $("#check-out-btn-title").textContent = "퇴근하기";
+    $("#check-out-value").textContent = "출근 후 활성화";
+    $("#clock-hint").textContent = "PIN 4자리를 입력한 뒤 [출근하기] 버튼을 크게 눌러 인증하세요.";
   }
 }
 
@@ -1429,8 +1453,7 @@ function initialize() {
     updateEmployeeCard();
   });
 
-  $("#attendance-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
+  async function handleClockAction(requestedAction = null) {
     const employee = selectedEmployee();
     if (!employee) {
       showToast("직원을 선택해 주세요.", true);
@@ -1438,6 +1461,22 @@ function initialize() {
     }
     if (employee.department === "부서 미정") {
       showToast("관리자가 먼저 직원의 부서를 지정해야 합니다.", true);
+      return;
+    }
+
+    const shift = employee.department === "압출실" ? $("#shift-select").value : "day";
+    const { key, record: existing, date: targetDate } = resolveActiveRecord(employee.id, shift);
+    if (existing?.checkOut) {
+      showToast("오늘 출퇴근 인증이 이미 모두 완료되었습니다.");
+      return;
+    }
+    const isCheckingOut = Boolean(existing?.checkIn);
+    if (requestedAction === "in" && isCheckingOut) {
+      showToast("이미 출근이 기록되어 있습니다. 퇴근 시 오른쪽 [퇴근하기]를 눌러 주세요.");
+      return;
+    }
+    if (requestedAction === "out" && !isCheckingOut) {
+      showToast("먼저 왼쪽 [출근하기] 버튼을 눌러 출근 인증을 완료해 주세요.", true);
       return;
     }
 
@@ -1449,13 +1488,8 @@ function initialize() {
       return;
     }
 
-    const shift = $("#shift-select").value;
-    const { key, record: existing, date: targetDate } = resolveActiveRecord(employee.id, shift);
-    if (existing?.checkOut) return;
-    const isCheckingOut = Boolean(existing?.checkIn);
-
-    const clockButton = $("#clock-button");
-    clockButton.disabled = true;
+    $("#check-in-button").disabled = true;
+    $("#check-out-button").disabled = true;
     let gpsCheck;
     try {
       gpsCheck = await verifyGpsLocation();
@@ -1511,9 +1545,16 @@ function initialize() {
     const distNote = typeof gpsCheck.distance === "number" ? ` (위치 약 ${gpsCheck.distance}m)` : "";
     showToast(
       isCheckingOut
-        ? `${employee.name} 님 퇴근이 기록되었습니다.${distNote}`
-        : `${employee.name} 님 출근이 기록되었습니다.${distNote}`
+        ? `${employee.name} 님 퇴근 인증이 완료되었습니다.${distNote}`
+        : `${employee.name} 님 출근 인증이 완료되었습니다.${distNote}`
     );
+  }
+
+  $("#check-in-button").addEventListener("click", () => handleClockAction("in"));
+  $("#check-out-button").addEventListener("click", () => handleClockAction("out"));
+  $("#attendance-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    handleClockAction();
   });
 
   // 실시간 카메라 다이얼로그 제어
