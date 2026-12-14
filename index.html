@@ -470,9 +470,9 @@
           <p class="dialog-note">갤러리 사진 선택을 막고, 출퇴근 순간 스마트폰 카메라로 현장을 실시간 촬영해 관리자 화면에 기록합니다. 클라우드 DB 용량과 속도를 유지하기 위해 현장 사진은 최근 30일분만 클라우드에 저장됩니다. (출퇴근 시간·GPS 기록은 계속 유지됩니다.)</p>
           <label for="photo-mode">사진 촬영 적용 범위</label>
           <select id="photo-mode">
-            <option value="checkin">출근 시에만 실시간 촬영 (권장)</option>
+            <option value="off" selected>사진 촬영 사용 안 함 (기본)</option>
+            <option value="checkin">출근 시에만 실시간 촬영</option>
             <option value="both">출근·퇴근 모두 실시간 촬영</option>
-            <option value="off">사진 촬영 사용 안 함</option>
           </select>
         </section>
 
