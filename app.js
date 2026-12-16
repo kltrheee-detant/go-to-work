@@ -124,7 +124,7 @@ function buildShareSetupUrl(config) {
     la: String(config.gpsLat || "").trim(),
     ln: String(config.gpsLng || "").trim(),
     r: Number(config.gpsRadius) || 300,
-    p: ["checkin", "both", "off"].includes(config.photoMode) ? config.photoMode : "checkin",
+    p: ["checkin", "both", "off"].includes(config.photoMode) ? config.photoMode : "off",
   };
   const encoded = encodeBase64Url(JSON.stringify(payload));
   return `${window.location.origin}${window.location.pathname}#setup=${encoded}`;
@@ -244,7 +244,7 @@ function loadSettings() {
     gpsLat: "",
     gpsLng: "",
     gpsRadius: 300,
-    photoMode: "checkin",
+    photoMode: "off",
     autoMonthlyCsv: true,
     adminPin: "1234",
   };
@@ -254,7 +254,7 @@ function loadSettings() {
     if (saved) {
       loaded = { ...defaults, ...JSON.parse(saved) };
       if (!loaded.gpsRadius || loaded.gpsRadius === 200) loaded.gpsRadius = 300;
-      if (!["checkin", "both", "off"].includes(loaded.photoMode)) loaded.photoMode = "checkin";
+      if (!["checkin", "both", "off"].includes(loaded.photoMode)) loaded.photoMode = "off";
       loaded.autoMonthlyCsv = loaded.autoMonthlyCsv !== false;
     }
   } catch {
@@ -2457,15 +2457,19 @@ function initialize() {
   });
 
   // 앱·클라우드·GPS·카메라·자동백업 설정
-  $("#settings-button").addEventListener("click", () => {
+  function populateSettingsFormFromState() {
     $("#supabase-url").value = settings.supabaseUrl || "";
     $("#supabase-key").value = settings.supabaseKey || "";
     $("#gps-enabled").checked = Boolean(settings.gpsEnabled);
     $("#gps-lat").value = settings.gpsLat || "";
     $("#gps-lng").value = settings.gpsLng || "";
     $("#gps-radius").value = settings.gpsRadius || 300;
-    $("#photo-mode").value = settings.photoMode || "checkin";
+    $("#photo-mode").value = settings.photoMode || "off";
     if ($("#auto-monthly-csv")) $("#auto-monthly-csv").checked = settings.autoMonthlyCsv !== false;
+  }
+
+  $("#settings-button").addEventListener("click", () => {
+    populateSettingsFormFromState();
     $("#new-admin-pin").value = "";
     const previewInput = $("#share-link-preview");
     previewInput.value = "";
@@ -2497,7 +2501,7 @@ function initialize() {
       gpsLat: $("#gps-lat").value.trim(),
       gpsLng: $("#gps-lng").value.trim(),
       gpsRadius: Number($("#gps-radius").value) || 300,
-      photoMode: $("#photo-mode").value || "checkin",
+      photoMode: $("#photo-mode").value || "off",
     };
     const shareUrl = buildShareSetupUrl(draftConfig);
     const previewInput = $("#share-link-preview");
@@ -2527,6 +2531,8 @@ function initialize() {
     setCloudTestResult("클라우드 DB 연결을 확인하는 중...", false);
     const ok = await pullCloudState(true);
     if (ok) {
+      populateSettingsFormFromState();
+      updateMonthlyCsvStatusNote();
       const msg = `✓ 클라우드 연결 성공! 현재 동기화된 직원: ${employees.length}명`;
       setCloudTestResult(msg, false);
       showToast(msg);
@@ -2587,7 +2593,7 @@ function initialize() {
     settings.gpsLat = $("#gps-lat").value.trim();
     settings.gpsLng = $("#gps-lng").value.trim();
     settings.gpsRadius = Number($("#gps-radius").value) || 300;
-    settings.photoMode = $("#photo-mode").value || "checkin";
+    settings.photoMode = $("#photo-mode").value || "off";
     if ($("#auto-monthly-csv")) {
       settings.autoMonthlyCsv = $("#auto-monthly-csv").checked;
     }

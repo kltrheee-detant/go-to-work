@@ -1,4 +1,4 @@
-const CACHE_NAME = "oneul-attendance-pwa-v8";
+const CACHE_NAME = "oneul-attendance-pwa-v9";
 const ASSETS = [
   "./",
   "./index.html",
