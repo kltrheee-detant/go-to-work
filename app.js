@@ -19,6 +19,7 @@ const STORAGE_KEY = "oneul-attendance-v1";
 const EMPLOYEES_KEY = "oneul-employees-v1";
 const SETTINGS_KEY = "oneul-settings-v1";
 const DEVICE_EMP_KEY = "oneul-my-device-emp-v1";
+const DEVICE_AUTH_KEY = "oneul-device-auth-v1";
 const LAST_CLOUD_ACTIVITY_KEY = "oneul-last-cloud-activity-v1";
 const MONTHLY_CSV_LOG_KEY = "oneul-monthly-csv-log-v1";
 const CLOUD_INACTIVITY_WARN_DAYS = 6;
@@ -166,13 +167,17 @@ function applySetupFromUrlHash(currentSettings) {
     if (!raw) return currentSettings;
     const parsed = JSON.parse(decodeBase64Url(raw));
     if (!parsed || typeof parsed !== "object") return currentSettings;
+    const nextUrl = typeof parsed.u === "string" ? parsed.u.trim() : "";
+    const nextKey = typeof parsed.k === "string" ? parsed.k.trim() : "";
+    const nextLat = parsed.la !== undefined ? String(parsed.la).trim() : "";
+    const nextLng = parsed.ln !== undefined ? String(parsed.ln).trim() : "";
     const next = {
       ...currentSettings,
-      supabaseUrl: typeof parsed.u === "string" ? parsed.u.trim() : currentSettings.supabaseUrl,
-      supabaseKey: typeof parsed.k === "string" ? parsed.k.trim() : currentSettings.supabaseKey,
+      supabaseUrl: nextUrl || currentSettings.supabaseUrl,
+      supabaseKey: nextKey || currentSettings.supabaseKey,
       gpsEnabled: typeof parsed.g === "boolean" ? parsed.g : currentSettings.gpsEnabled,
-      gpsLat: parsed.la !== undefined ? String(parsed.la).trim() : currentSettings.gpsLat,
-      gpsLng: parsed.ln !== undefined ? String(parsed.ln).trim() : currentSettings.gpsLng,
+      gpsLat: nextLat || currentSettings.gpsLat,
+      gpsLng: nextLng || currentSettings.gpsLng,
       gpsRadius: Number(parsed.r) > 0 ? Number(parsed.r) : currentSettings.gpsRadius,
       photoMode: ["checkin", "both", "off"].includes(parsed.p) ? parsed.p : currentSettings.photoMode,
     };
@@ -189,6 +194,69 @@ function applySetupFromUrlHash(currentSettings) {
 function defaultPinForId(id) {
   const digits = String(id).replace(/\D/g, "");
   return digits.padStart(4, "0").slice(-4) || "0000";
+}
+
+function hashEmployeePin(employeeId, pin) {
+  const input = `oneul-auth-v1:${String(employeeId ?? "")}:${String(pin ?? "")}`;
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + ((i + 1) * 31);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+function loadDeviceAuth() {
+  try {
+    const raw = localStorage.getItem(DEVICE_AUTH_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || !parsed.employeeId || !parsed.pinSig) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveDeviceAuth(employeeId, pin) {
+  try {
+    const record = {
+      employeeId: String(employeeId),
+      pinSig: hashEmployeePin(employeeId, pin),
+      verifiedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(DEVICE_AUTH_KEY, JSON.stringify(record));
+    return true;
+  } catch (error) {
+    console.error("기기 인증 저장 실패:", error);
+    return false;
+  }
+}
+
+function clearDeviceAuth() {
+  try {
+    localStorage.removeItem(DEVICE_AUTH_KEY);
+  } catch (error) {
+    console.error("기기 인증 해제 실패:", error);
+  }
+}
+
+function isDeviceAuthenticatedFor(employee) {
+  if (!employee) return false;
+  const auth = loadDeviceAuth();
+  if (!auth || auth.employeeId !== employee.id) return false;
+  const expectedPin = employee.pin || defaultPinForId(employee.id);
+  if (auth.pinSig !== hashEmployeePin(employee.id, expectedPin)) {
+    clearDeviceAuth();
+    return false;
+  }
+  return true;
 }
 
 function loadEmployees() {
@@ -1126,8 +1194,32 @@ function selectedEmployee() {
   return byId.get($("#employee-select").value);
 }
 
+function updatePinAuthUI(employee) {
+  const isVerified = isDeviceAuthenticatedFor(employee);
+  const label = $("#pin-field-label");
+  const inputWrap = $("#pin-input-wrap");
+  const authBox = $("#device-auth-box");
+  const authText = $("#device-auth-text");
+  const pinInput = $("#employee-pin");
+
+  if (label) {
+    label.textContent = isVerified ? "본인 인증 상태" : "본인 확인 PIN (4자리)";
+  }
+  if (inputWrap) inputWrap.classList.toggle("hidden", isVerified);
+  if (authBox) authBox.classList.toggle("hidden", !isVerified);
+  if (pinInput) {
+    pinInput.disabled = isVerified;
+    pinInput.required = !isVerified;
+  }
+  if (authText && isVerified && employee) {
+    authText.textContent = `${employee.name} 님 스마트폰 인증됨 · PIN 없이 원터치`;
+  }
+  return isVerified;
+}
+
 function updateEmployeeCard() {
   const employee = selectedEmployee();
+  const isDeviceVerified = updatePinAuthUI(employee);
   const isExtrusion = employee?.department === "압출실";
   const shiftSelect = $("#shift-select");
   const shiftRow = $("#shift-row");
@@ -1198,12 +1290,16 @@ function updateEmployeeCard() {
     $("#check-out-btn-icon").textContent = "↙";
     $("#check-out-btn-title").textContent = isOvernight ? "전일 퇴근하기" : "퇴근하기";
     $("#check-out-value").textContent = "터치하여 퇴근 인증";
-    $("#clock-hint").textContent = "퇴근 시 PIN 4자리를 입력하고 오른쪽 [퇴근하기] 버튼을 누르세요.";
+    $("#clock-hint").textContent = isDeviceVerified
+      ? "인증된 스마트폰입니다. 퇴근 시 오른쪽 [퇴근하기] 버튼만 누르세요."
+      : "PIN 4자리를 입력하고 오른쪽 [퇴근하기] 버튼을 누르세요.";
   } else {
     $("#check-out-btn-icon").textContent = "↙";
     $("#check-out-btn-title").textContent = "퇴근하기";
     $("#check-out-value").textContent = "출근 후 활성화";
-    $("#clock-hint").textContent = "PIN 4자리를 입력한 뒤 [출근하기] 버튼을 크게 눌러 인증하세요.";
+    $("#clock-hint").textContent = isDeviceVerified
+      ? "인증된 스마트폰입니다. 아래 [출근하기] 버튼만 누르면 바로 인증됩니다."
+      : "최초 1회 PIN 4자리를 입력하고 [출근하기]를 누르면 다음부터 원터치로 인증됩니다.";
   }
 }
 
@@ -2006,7 +2102,18 @@ function populateEmployeeSelect() {
     .map((employee) => `<option value="${employee.id}">${employee.name} · ${employee.department}</option>`)
     .join("");
 
-  const savedDeviceEmp = localStorage.getItem(DEVICE_EMP_KEY);
+  const savedDeviceAuth = loadDeviceAuth();
+  if (savedDeviceAuth && !isSampleOnlyEmployees(employees) && !byId.has(savedDeviceAuth.employeeId)) {
+    clearDeviceAuth();
+  }
+  const hasValidSavedAuth = Boolean(
+    savedDeviceAuth &&
+    byId.has(savedDeviceAuth.employeeId) &&
+    isDeviceAuthenticatedFor(byId.get(savedDeviceAuth.employeeId))
+  );
+  const savedDeviceEmp = hasValidSavedAuth
+    ? savedDeviceAuth.employeeId
+    : localStorage.getItem(DEVICE_EMP_KEY);
   if (savedDeviceEmp && byId.has(savedDeviceEmp)) {
     select.value = savedDeviceEmp;
     select.disabled = true;
@@ -2018,6 +2125,7 @@ function populateEmployeeSelect() {
   } else if (employees.length > 0) {
     select.value = employees[0].id;
     select.disabled = false;
+    $("#remember-employee").checked = false;
   }
 }
 
@@ -2151,9 +2259,22 @@ function initialize() {
       showToast(`이 스마트폰에 [${emp.name}] 님이 고정되었습니다.`);
     } else {
       localStorage.removeItem(DEVICE_EMP_KEY);
+      clearDeviceAuth();
       $("#employee-select").disabled = false;
-      showToast("직원 이름 고정이 해제되었습니다.");
+      $("#employee-pin").value = "";
+      updateEmployeeCard();
+      showToast("직원 이름 고정 및 기기 인증이 해제되었습니다.");
     }
+  });
+
+  $("#clear-device-auth-button")?.addEventListener("click", () => {
+    clearDeviceAuth();
+    localStorage.removeItem(DEVICE_EMP_KEY);
+    $("#remember-employee").checked = false;
+    $("#employee-select").disabled = false;
+    $("#employee-pin").value = "";
+    updateEmployeeCard();
+    showToast("스마트폰 기기 등록이 해제되었습니다. 다른 직원을 선택하거나 PIN을 다시 입력해 주세요.");
   });
 
   $("#shift-select").addEventListener("change", () => {
@@ -2192,12 +2313,23 @@ function initialize() {
       return;
     }
 
-    const inputPin = $("#employee-pin").value.trim();
-    const expectedPin = employee.pin || defaultPinForId(employee.id);
-    if (inputPin !== expectedPin) {
-      showToast(`본인 확인 PIN 번호가 일치하지 않습니다. (초기값: ${defaultPinForId(employee.id)})`, true);
-      $("#employee-pin").focus();
-      return;
+    const isDeviceVerified = isDeviceAuthenticatedFor(employee);
+    let newlyRegisteredDevice = false;
+    if (!isDeviceVerified) {
+      const inputPin = $("#employee-pin").value.trim();
+      const expectedPin = employee.pin || defaultPinForId(employee.id);
+      if (inputPin !== expectedPin) {
+        showToast(`본인 확인 PIN 번호가 일치하지 않습니다. (초기값: ${defaultPinForId(employee.id)})`, true);
+        $("#employee-pin").focus();
+        return;
+      }
+      if ($("#remember-device-auth")?.checked) {
+        saveDeviceAuth(employee.id, expectedPin);
+        localStorage.setItem(DEVICE_EMP_KEY, employee.id);
+        $("#remember-employee").checked = true;
+        $("#employee-select").disabled = true;
+        newlyRegisteredDevice = true;
+      }
     }
 
     $("#check-in-button").disabled = true;
@@ -2255,10 +2387,11 @@ function initialize() {
     updateSummary();
     renderTable();
     const distNote = typeof gpsCheck.distance === "number" ? ` (위치 약 ${gpsCheck.distance}m)` : "";
+    const regNote = newlyRegisteredDevice ? " · 이 스마트폰이 등록되어 다음부터 PIN 없이 원터치로 인증됩니다." : "";
     showToast(
       isCheckingOut
-        ? `${employee.name} 님 퇴근 인증이 완료되었습니다.${distNote}`
-        : `${employee.name} 님 출근 인증이 완료되었습니다.${distNote}`
+        ? `${employee.name} 님 퇴근 인증이 완료되었습니다.${distNote}${regNote}`
+        : `${employee.name} 님 출근 인증이 완료되었습니다.${distNote}${regNote}`
     );
   }
 
@@ -2320,6 +2453,10 @@ function initialize() {
     }
     emp.pin = newPin;
     saveEmployees();
+    if (loadDeviceAuth()?.employeeId === emp.id) {
+      saveDeviceAuth(emp.id, newPin);
+      updateEmployeeCard();
+    }
     $("#employee-pin-dialog").close();
     showToast(`${emp.name} 님의 PIN 번호가 변경되었습니다.`);
   });
@@ -2403,6 +2540,7 @@ function initialize() {
       if (emp) {
         emp.pin = defaultPinForId(emp.id);
         saveEmployees();
+        updateEmployeeCard();
         showToast(`${emp.name} 님의 PIN이 ${emp.pin}(으)로 초기화되었습니다.`);
       }
       return;
@@ -2503,8 +2641,17 @@ function initialize() {
       gpsRadius: Number($("#gps-radius").value) || 300,
       photoMode: $("#photo-mode").value || "off",
     };
-    const shareUrl = buildShareSetupUrl(draftConfig);
     const previewInput = $("#share-link-preview");
+    if (!draftConfig.supabaseUrl || !draftConfig.supabaseKey) {
+      previewInput.value = "";
+      previewInput.classList.add("hidden");
+      const msg = "먼저 위 [1. 실시간 클라우드 DB 연동]에 Supabase Project URL과 API Key를 입력한 뒤 링크를 복사해 주세요.";
+      setCloudTestResult(msg, true);
+      showToast(msg, true);
+      (!draftConfig.supabaseUrl ? $("#supabase-url") : $("#supabase-key")).focus();
+      return;
+    }
+    const shareUrl = buildShareSetupUrl(draftConfig);
     previewInput.value = shareUrl;
     previewInput.classList.remove("hidden");
     previewInput.focus();

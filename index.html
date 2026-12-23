@@ -65,7 +65,7 @@
           <div>
             <p class="eyebrow">ATTENDANCE MANAGEMENT</p>
             <h1>오늘도 안전하게, <span>잘 오셨어요.</span></h1>
-            <p class="welcome-copy">본인 PIN을 입력하고 출근·퇴근 버튼을 눌러 인증하세요.</p>
+            <p class="welcome-copy">최초 1회 본인 확인 후에는 출근·퇴근 버튼 터치 한 번으로 인증됩니다.</p>
           </div>
           <div class="today-chip">
             <span id="mobile-date" class="mobile-date"></span>
@@ -122,19 +122,32 @@
 
                 <div class="pin-row">
                   <div class="field-header">
-                    <label for="employee-pin">본인 확인 PIN (4자리)</label>
+                    <label id="pin-field-label" for="employee-pin">본인 확인 PIN (4자리)</label>
                     <button id="change-pin-button" class="text-link-button" type="button">내 PIN 변경</button>
                   </div>
-                  <input
-                    id="employee-pin"
-                    type="password"
-                    inputmode="numeric"
-                    pattern="[0-9]{4}"
-                    maxlength="4"
-                    autocomplete="off"
-                    placeholder="PIN 4자리 입력 (초기값: 사번 뒷자리)"
-                    required
-                  >
+                  <div id="pin-input-wrap">
+                    <input
+                      id="employee-pin"
+                      type="password"
+                      inputmode="numeric"
+                      pattern="[0-9]{4}"
+                      maxlength="4"
+                      autocomplete="off"
+                      placeholder="PIN 4자리 입력 (초기값: 사번 뒷자리)"
+                      required
+                    >
+                    <label class="remember-toggle device-auth-toggle">
+                      <input id="remember-device-auth" type="checkbox" checked>
+                      <span>이 스마트폰 등록 (다음부터 PIN 없이 원터치 출퇴근)</span>
+                    </label>
+                  </div>
+                  <div id="device-auth-box" class="device-auth-box hidden" role="status">
+                    <div class="device-auth-info">
+                      <span class="device-auth-icon" aria-hidden="true">✓</span>
+                      <span id="device-auth-text">인증된 스마트폰입니다. PIN 없이 원터치 출퇴근이 가능합니다.</span>
+                    </div>
+                    <button id="clear-device-auth-button" class="text-link-button device-auth-reset" type="button">기기 해제</button>
+                  </div>
                 </div>
 
                 <div id="overnight-banner" class="overnight-banner hidden" role="status">
